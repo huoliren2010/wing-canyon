@@ -1,0 +1,597 @@
+// ============================================================================
+// post.wgsl — Wing Canyon action-cam optical chain
+// Owner: feat/optics-postfx. Self-contained (own Frame struct + bindings).
+//
+//   taa     Halton-jittered TAA: Blackman-Harris reconstruction, 5-tap Catmull-Rom history,
+//           tone-mapped YCoCg 3x3 variance clip, depth disocclusion, (depth,age) packed in .a
+//   tile    16x16 tile max velocity  (pilot-tagged pixels excluded -> stay sharp)
+//   near    9x9 neighbourhood dilation of the tile velocities
+//   blur    14-sample dual-sum (foreground/background) shutter integration
+//   downK/down/up   Karis-weighted 13-tap bloom downsample / plain 13-tap / 3x3 tent (additive) upsample
+//   adapt   1x1 auto-exposure (35 zones) + sun occlusion (49-tap disc, 64-tap 4deg corona)
+//   comp    barrel + CA, anti-ringing CAS, silhouette AA, star glare, dust, droplets,
+//           3-zone WB, ACES + peak recovery, film grain, sRGB OETF
+//
+// Bind layout (explicit layouts created by PostPipeline):
+//   @group(0) 0 Frame uniform | 1 linear clamp sampler
+//   @group(1) 0 tSrc 1 tHist 2 tVel 4 tAux 5 tBloom 6 tAdapt (texture_2d<f32>) | 3 tDepth (depth32float)
+// ============================================================================
+
+struct Frame {
+  vp: mat4x4f, vpNoJitter: mat4x4f, vpPrev: mat4x4f,
+  sunNearVP: mat4x4f, sunWideVP: mat4x4f, sunPilotVP: mat4x4f,
+  pilotMat: mat4x4f, pilotMatPrev: mat4x4f, rivalMat: mat4x4f,
+  camPos: vec4f, camPosPrev: vec4f, camRight: vec4f, camUp: vec4f, camFwd: vec4f,
+  sunDir: vec4f, sunE: vec4f, res: vec4f, time: vec4f, jitterEx: vec4f,
+  rush: vec4f, weather: vec4f, flight: vec4f, whoDebug: vec4f, shadowP: vec4f,
+  probesPilot: array<vec4f, 12>, probesRival: array<vec4f, 12>,
+  keyLight: array<vec4f, 2>, capsules: array<vec4f, 28>,
+  lensDrops: array<vec4f, 8>, waterfalls: array<vec4f, 4>,
+  archInfo: vec4f, rivalVel: vec4f, spare: array<vec4f, 9>,
+};
+
+@group(0) @binding(0) var<uniform> F: Frame;
+@group(0) @binding(1) var sampL: sampler;
+
+@group(1) @binding(0) var tSrc: texture_2d<f32>;
+@group(1) @binding(1) var tHist: texture_2d<f32>;
+@group(1) @binding(2) var tVel: texture_2d<f32>;
+@group(1) @binding(3) var tDepth: texture_depth_2d;
+@group(1) @binding(4) var tAux: texture_2d<f32>;
+@group(1) @binding(5) var tBloom: texture_2d<f32>;
+@group(1) @binding(6) var tAdapt: texture_2d<f32>;
+
+const PI: f32 = 3.14159265359;
+const SKY_D: f32 = 2500.0;
+const MAX_BLUR_PX: f32 = 40.0;
+const TILE: i32 = 16;
+
+// ---------------------------------------------------------------- utilities
+fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+fn ign(p: vec2f, f: f32) -> f32 {
+  let q = p + 5.588238 * (f % 64.0);
+  return fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
+}
+fn isPilot(tag: f32) -> bool { return abs(tag - 0.985) < 0.004; }   // VEL_TAG.PILOT
+
+fn projAB() -> vec2f {
+  let c0 = F.vpNoJitter * vec4f(F.camPos.xyz, 1.0);
+  let c1 = F.vpNoJitter * vec4f(F.camPos.xyz + F.camFwd.xyz, 1.0);
+  let w1 = max(abs(c1.w), 1e-6);
+  return vec2f((c1.z - c0.z) / w1, c0.z / w1);
+}
+fn linD(z: f32, ab: vec2f) -> f32 {
+  let d = ab.y / (z - ab.x);
+  return select(1.0e6, min(d, 1.0e6), d > 0.0);
+}
+fn depthPx(px: vec2i, dims: vec2i) -> f32 {
+  return textureLoad(tDepth, clamp(px, vec2i(0), dims - vec2i(1)), 0);
+}
+
+// Peripheral rush: 0 in the middle of the frame, 1 in the corners.
+fn wide_(uv: vec2f) -> f32 {
+  let asp = F.res.x * F.res.w;
+  let p = (uv - vec2f(0.5)) * vec2f(asp, 1.0);
+  let r = length(p) / (0.5 * sqrt(asp * asp + 1.0));
+  let i0 = select(0.35, F.rush.y, F.rush.y > 0.0);
+  let o0 = select(1.0, F.rush.z, F.rush.z > 0.0);
+  return smoothstep(i0, max(o0, i0 + 0.01), r);
+}
+fn mbScale(uv: vec2f) -> f32 {
+  return F.time.z * (F.rush.w + F.rush.x * wide_(uv));
+}
+fn velPx(v: vec4f, uv: vec2f, dimsF: vec2f) -> vec2f {
+  let p = v.xy * dimsF * mbScale(uv);
+  let l = length(p);
+  return select(p, p * (MAX_BLUR_PX / l), l > MAX_BLUR_PX);
+}
+
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vsFull(@builtin(vertex_index) vi: u32) -> VOut {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  var o: VOut;
+  o.pos = vec4f(p[vi], 0.0, 1.0);
+  o.uv = vec2f(p[vi].x * 0.5 + 0.5, 0.5 - p[vi].y * 0.5);
+  return o;
+}
+
+// ------------------------------------------------------------------- Pass 1: TAA
+fn rgb2ycc(c: vec3f) -> vec3f {
+  return vec3f(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b);
+}
+fn ycc2rgb(c: vec3f) -> vec3f { return vec3f(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+fn tmap(c: vec3f) -> vec3f { let k = max(c, vec3f(0.0)); return k / (1.0 + luma(k)); }
+fn itmap(c: vec3f) -> vec3f { return c / max(1.0 - luma(c), 1e-3); }
+
+// 5-tap Catmull-Rom (Jimenez) bicubic history fetch
+fn cat(uv: vec2f, dimsF: vec2f) -> vec3f {
+  let pos = uv * dimsF;
+  let c = floor(pos - 0.5) + 0.5;
+  let f = pos - c;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  let t12 = (c + w2 / w12) / dimsF;
+  let t0 = (c - 1.0) / dimsF;
+  let t3 = (c + 2.0) / dimsF;
+  var r = textureSampleLevel(tHist, sampL, vec2f(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
+  r = r + textureSampleLevel(tHist, sampL, vec2f(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
+  r = r + textureSampleLevel(tHist, sampL, vec2f(t12.x, t12.y), 0.0).rgb * (w12.x * w12.y);
+  r = r + textureSampleLevel(tHist, sampL, vec2f(t3.x, t12.y), 0.0).rgb * (w3.x * w12.y);
+  r = r + textureSampleLevel(tHist, sampL, vec2f(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
+  let ws = (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
+  return max(r / ws, vec3f(0.0));
+}
+
+fn clipBox(h: vec3f, mn: vec3f, mx: vec3f) -> vec3f {
+  let ctr = 0.5 * (mn + mx);
+  let ext = 0.5 * (mx - mn) + vec3f(1e-5);
+  let v = h - ctr;
+  let a = abs(v / ext);
+  let m = max(a.x, max(a.y, a.z));
+  return select(h, ctr + v / m, m > 1.0);
+}
+fn depthEnc(d: f32) -> f32 { return clamp(log2(min(d, 4000.0) + 1.0) / 12.0, 0.0, 0.97); }
+
+@fragment fn taa(in: VOut) -> @location(0) vec4f {
+  let dims = vec2i(textureDimensions(tSrc));
+  let dimsF = vec2f(dims);
+  let px = vec2i(in.pos.xy);
+  let uv = (vec2f(px) + 0.5) / dimsF;
+  let ab = projAB();
+  let jit = F.jitterEx.zw;
+
+  var m1 = vec3f(0.0);
+  var m2 = vec3f(0.0);
+  var cur = vec3f(0.0);
+  var wsum = 0.0;
+  var dmin = 1.0e9;
+  var closest = px;
+  for (var j = -1; j <= 1; j = j + 1) {
+    for (var i = -1; i <= 1; i = i + 1) {
+      let sp = clamp(px + vec2i(i, j), vec2i(0), dims - vec2i(1));
+      let c = tmap(min(textureLoad(tSrc, sp, 0).rgb, vec3f(2000.0)));
+      let y = rgb2ycc(c);
+      m1 = m1 + y;
+      m2 = m2 + y * y;
+      let o = vec2f(f32(i), f32(j)) - jit;
+      let w = exp(-2.29 * dot(o, o));
+      cur = cur + c * w;
+      wsum = wsum + w;
+      let dz = linD(textureLoad(tDepth, sp, 0), ab);
+      if (dz < dmin) { dmin = dz; closest = sp; }
+    }
+  }
+  cur = cur / wsum;
+  let curY = rgb2ycc(cur);
+  let mean = m1 / 9.0;
+  let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
+
+  let vel = textureLoad(tVel, closest, 0);
+  let prevUV = uv - vel.xy;
+  let inside = prevUV.x > 0.0 && prevUV.x < 1.0 && prevUV.y > 0.0 && prevUV.y < 1.0;
+  let hpx = clamp(vec2i(floor(prevUV * dimsF)), vec2i(0), dims - vec2i(1));
+  let packed = textureLoad(tHist, hpx, 0).a * 4.0;
+  let lvlPrev = floor(packed);
+  let ldPrev = packed - lvlPrev;
+  let ldCur = depthEnc(dmin);
+  let travel = length(F.camPos.xyz - F.camPosPrev.xyz);
+  let tol = 0.010 + 1.5 * log2(1.0 + travel / (dmin + 1.0)) / 12.0;
+  let disocc = !inside || abs(ldCur - ldPrev) > tol;
+
+  let histRGB = cat(clamp(prevUV, vec2f(0.0), vec2f(1.0)), dimsF);
+  let gamma = mix(0.85, 1.35, clamp(lvlPrev / 3.0, 0.0, 1.0));
+  let histY = clipBox(rgb2ycc(tmap(histRGB)), mean - gamma * sigma, mean + gamma * sigma);
+
+  var ramp = array<f32, 4>(0.5, 0.3, 0.18, 0.0);
+  let vpx = length(vel.xy * dimsF);
+  let base = 0.09 + clamp(vpx / 16.0, 0.0, 1.0) * 0.12;
+  var alpha = max(base, ramp[u32(clamp(lvlPrev, 0.0, 3.0))]);
+  if (disocc) { alpha = 1.0; }
+  // Lottes-style luminance weighting: bright fireflies / shimmer do not leak through history
+  let wc = alpha / (1.0 + curY.x);
+  let wh = (1.0 - alpha) / (1.0 + histY.x);
+  let b = wc / max(wc + wh, 1e-5);
+  let outY = mix(histY, curY, b);
+  let col = ycc2rgb(outY);
+  let newLvl = select(min(lvlPrev + 1.0, 3.0), 0.0, disocc);
+  return vec4f(max(itmap(col), vec3f(0.0)), (newLvl + ldCur) * 0.25);
+}
+
+// --------------------------------------------------- Pass 2: 16x16 tile max velocity
+@fragment fn tile(in: VOut) -> @location(0) vec4f {
+  let dims = vec2i(textureDimensions(tVel));
+  let dimsF = vec2f(dims);
+  let base = vec2i(in.pos.xy) * TILE;
+  var best = vec2f(0.0);
+  var bl = 0.0;
+  for (var y = 0; y < TILE; y = y + 1) {
+    for (var x = 0; x < TILE; x = x + 1) {
+      let p = base + vec2i(x, y);
+      if (p.x >= dims.x || p.y >= dims.y) { continue; }
+      let v = textureLoad(tVel, p, 0);
+      if (isPilot(v.z)) { continue; }          // pilot never streaks, never spreads its velocity
+      let vp = velPx(v, (vec2f(p) + 0.5) / dimsF, dimsF);
+      let l = dot(vp, vp);
+      if (l > bl) { bl = l; best = vp; }
+    }
+  }
+  return vec4f(best, 0.0, 1.0);
+}
+
+// --------------------------------------------------- Pass 3: 9x9 tile dilation
+@fragment fn near(in: VOut) -> @location(0) vec4f {
+  let dims = vec2i(textureDimensions(tAux));
+  let t = vec2i(in.pos.xy);
+  var best = vec2f(0.0);
+  var bl = 0.0;
+  for (var dy = -4; dy <= 4; dy = dy + 1) {
+    for (var dx = -4; dx <= 4; dx = dx + 1) {
+      let q = t + vec2i(dx, dy);
+      if (q.x < 0 || q.y < 0 || q.x >= dims.x || q.y >= dims.y) { continue; }
+      let v = textureLoad(tAux, q, 0).xy;
+      let l = length(v);
+      let dist = length(vec2f(f32(dx), f32(dy))) * f32(TILE);
+      if (l * 0.5 + f32(TILE) >= dist && l > bl) { bl = l; best = v; }
+    }
+  }
+  return vec4f(best, 0.0, 1.0);
+}
+
+// --------------------------------------------------- Pass 4: dual-sum motion blur
+fn softZ(a: f32, b: f32, ext: f32) -> f32 { return clamp(1.0 - (a - b) / ext, 0.0, 1.0); }
+
+@fragment fn blur(in: VOut) -> @location(0) vec4f {
+  let dims = vec2i(textureDimensions(tSrc));
+  let dimsF = vec2f(dims);
+  let px = vec2i(in.pos.xy);
+  let uv = (vec2f(px) + 0.5) / dimsF;
+  let col0 = textureLoad(tSrc, px, 0).rgb;
+  let v0 = textureLoad(tVel, px, 0);
+  if (isPilot(v0.z)) { return vec4f(col0, 1.0); }          // tack-sharp pilot
+  let tdim = vec2i(textureDimensions(tAux));
+  let vn = textureLoad(tAux, clamp(px / TILE, vec2i(0), tdim - vec2i(1)), 0).xy;
+  if (length(vn) < 0.75) { return vec4f(col0, 1.0); }
+
+  let ab = projAB();
+  let zc = linD(depthPx(px, dims), ab);
+  let ext = max(0.35, 0.10 * min(zc, 600.0));
+  let lc = length(velPx(v0, uv, dimsF));
+  let jit = ign(in.pos.xy, F.time.w) - 0.5;
+
+  var fgC = vec3f(0.0);
+  var fgW = 0.0;
+  var bgC = col0;
+  var bgW = 1.0;                                            // centre tap
+  for (var i = 0; i < 14; i = i + 1) {
+    let t = (f32(i) + 0.5 + jit) / 14.0 - 0.5;
+    let off = vn * t;
+    let sp = clamp(px + vec2i(round(off)), vec2i(0), dims - vec2i(1));
+    let suv = (vec2f(sp) + 0.5) / dimsF;
+    let ss = textureLoad(tSrc, sp, 0).rgb;
+    let sv = textureLoad(tVel, sp, 0);
+    var ls = 0.0;
+    if (!isPilot(sv.z)) { ls = length(velPx(sv, suv, dimsF)); }
+    let zs = linD(depthPx(sp, dims), ab);
+    let dist = length(off);
+    let fr = softZ(zs, zc, ext);                            // sample in front of centre
+    let bk = softZ(zc, zs, ext);                            // sample behind centre
+    let coneS = clamp(1.0 - dist / max(ls * 0.5, 0.5), 0.0, 1.0);
+    let coneC = clamp(1.0 - dist / max(lc * 0.5, 0.5), 0.0, 1.0);
+    let cylS = 1.0 - smoothstep(0.95 * ls * 0.5, 1.05 * ls * 0.5 + 1e-3, dist);
+    let cylC = 1.0 - smoothstep(0.95 * lc * 0.5, 1.05 * lc * 0.5 + 1e-3, dist);
+    let same = cylS * cylC;
+    let wF = fr * coneS + same;
+    let wB = bk * coneC + same;
+    fgC = fgC + ss * wF; fgW = fgW + wF;
+    bgC = bgC + ss * wB; bgW = bgW + wB;
+  }
+  let bgCol = bgC / max(bgW, 1e-4);
+  let fgCol = select(bgCol, fgC / max(fgW, 1e-4), fgW > 1e-3);
+  let cov = clamp(fgW * (2.0 / 14.0), 0.0, 1.0);
+  return vec4f(mix(bgCol, fgCol, cov), 1.0);
+}
+
+// --------------------------------------------------- Pass 5: bloom pyramid
+fn S(uv: vec2f) -> vec3f { return min(textureSampleLevel(tSrc, sampL, uv, 0.0).rgb, vec3f(400.0)); }
+fn kw(c: vec3f) -> f32 { return 1.0 / (1.0 + luma(c)); }
+
+@fragment fn downK(in: VOut) -> @location(0) vec4f {
+  let t = 1.0 / vec2f(textureDimensions(tSrc));
+  let uv = in.uv;
+  let a = S(uv + t * vec2f(-2.0, -2.0)); let b = S(uv + t * vec2f(0.0, -2.0)); let c = S(uv + t * vec2f(2.0, -2.0));
+  let d = S(uv + t * vec2f(-2.0, 0.0));  let e = S(uv);                          let f = S(uv + t * vec2f(2.0, 0.0));
+  let g = S(uv + t * vec2f(-2.0, 2.0));  let h = S(uv + t * vec2f(0.0, 2.0));  let i = S(uv + t * vec2f(2.0, 2.0));
+  let j = S(uv + t * vec2f(-1.0, -1.0)); let k = S(uv + t * vec2f(1.0, -1.0));
+  let l = S(uv + t * vec2f(-1.0, 1.0));  let m = S(uv + t * vec2f(1.0, 1.0));
+  let g0 = (j + k + l + m) * 0.25;
+  let g1 = (a + b + d + e) * 0.25;
+  let g2 = (b + c + e + f) * 0.25;
+  let g3 = (d + e + g + h) * 0.25;
+  let g4 = (e + f + h + i) * 0.25;
+  let w0 = 0.5 * kw(g0); let w1 = 0.125 * kw(g1); let w2 = 0.125 * kw(g2); let w3 = 0.125 * kw(g3); let w4 = 0.125 * kw(g4);
+  let r = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / (w0 + w1 + w2 + w3 + w4);
+  return vec4f(r, 1.0);
+}
+
+@fragment fn down(in: VOut) -> @location(0) vec4f {
+  let t = 1.0 / vec2f(textureDimensions(tSrc));
+  let uv = in.uv;
+  let a = S(uv + t * vec2f(-2.0, -2.0)); let b = S(uv + t * vec2f(0.0, -2.0)); let c = S(uv + t * vec2f(2.0, -2.0));
+  let d = S(uv + t * vec2f(-2.0, 0.0));  let e = S(uv);                          let f = S(uv + t * vec2f(2.0, 0.0));
+  let g = S(uv + t * vec2f(-2.0, 2.0));  let h = S(uv + t * vec2f(0.0, 2.0));  let i = S(uv + t * vec2f(2.0, 2.0));
+  let j = S(uv + t * vec2f(-1.0, -1.0)); let k = S(uv + t * vec2f(1.0, -1.0));
+  let l = S(uv + t * vec2f(-1.0, 1.0));  let m = S(uv + t * vec2f(1.0, 1.0));
+  let r = e * 0.125 + (a + c + g + i) * 0.03125 + (b + d + f + h) * 0.0625 + (j + k + l + m) * 0.125;
+  return vec4f(r, 1.0);
+}
+
+@fragment fn up(in: VOut) -> @location(0) vec4f {
+  let t = 1.0 / vec2f(textureDimensions(tSrc));
+  let uv = in.uv;
+  var s = S(uv + t * vec2f(-1.0, -1.0)) + 2.0 * S(uv + t * vec2f(0.0, -1.0)) + S(uv + t * vec2f(1.0, -1.0));
+  s = s + 2.0 * S(uv + t * vec2f(-1.0, 0.0)) + 4.0 * S(uv) + 2.0 * S(uv + t * vec2f(1.0, 0.0));
+  s = s + S(uv + t * vec2f(-1.0, 1.0)) + 2.0 * S(uv + t * vec2f(0.0, 1.0)) + S(uv + t * vec2f(1.0, 1.0));
+  return vec4f(s * (0.62 / 16.0), 0.0);     // additive blend onto the finer mip
+}
+
+// --------------------------------------------------- sun projection + Pass 6: adapt
+// returns (uv.x, uv.y, inFront)
+fn sunScreen() -> vec3f {
+  let c = F.vpNoJitter * vec4f(F.camPos.xyz + F.sunDir.xyz * 3000.0, 1.0);
+  if (c.w <= 0.01) { return vec3f(0.0, 0.0, -1.0); }
+  let n = c.xy / c.w;
+  return vec3f(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5, 1.0);
+}
+fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) { return 1.0; }   // unknown -> assume open
+  let px = vec2i(uv * vec2f(dims));
+  return select(0.0, 1.0, linD(depthPx(px, dims), ab) > SKY_D);
+}
+
+@fragment fn adapt(in: VOut) -> @location(0) vec4f {
+  let prev = textureLoad(tAdapt, vec2i(0), 0);
+  // 35-zone (7x5) centre/lower-weighted log-luminance meter
+  var sumL = 0.0;
+  var sumW = 0.0;
+  for (var j = 0; j < 5; j = j + 1) {
+    for (var i = 0; i < 7; i = i + 1) {
+      let u = (f32(i) + 0.5) / 7.0;
+      let v = 0.06 + 0.88 * (f32(j) + 0.5) / 5.0;
+      let w = exp(-(u - 0.5) * (u - 0.5) / 0.10) * exp(-(v - 0.60) * (v - 0.60) / 0.16);
+      let c = vec2f(u, v);
+      var l = luma(textureSampleLevel(tSrc, sampL, c + vec2f(-0.032, -0.05), 0.0).rgb);
+      l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(0.032, -0.05), 0.0).rgb);
+      l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(-0.032, 0.05), 0.0).rgb);
+      l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(0.032, 0.05), 0.0).rgb);
+      l = clamp(l * 0.25, 1e-4, 24.0);
+      sumL = sumL + w * log(l);
+      sumW = sumW + w;
+    }
+  }
+  let logL = sumL / sumW;
+
+  // sun occlusion: 49-tap depth query around the disc, 64-tap 4 degree corona
+  var openD = 0.0;
+  var openC = 0.0;
+  let ss = sunScreen();
+  if (ss.z > 0.0) {
+    let dims = vec2i(textureDimensions(tDepth));
+    let ab = projAB();
+    let asp = F.res.x * F.res.w;
+    let tY = F.camFwd.w;
+    let r1 = tan(0.0157) / (2.0 * tY);                     // ~0.9 degrees (3.3x the sun radius)
+    for (var j = 0; j < 7; j = j + 1) {
+      for (var i = 0; i < 7; i = i + 1) {
+        let o = (vec2f(f32(i), f32(j)) - vec2f(3.0)) * (r1 / 3.0);
+        openD = openD + skyAt(ss.xy + vec2f(o.x / asp, o.y), dims, ab);
+      }
+    }
+    openD = openD / 49.0;
+    let r2 = tan(0.0698) / (2.0 * tY);                     // 4 degrees
+    for (var k = 0; k < 64; k = k + 1) {
+      let a = f32(k) * 2.39996323;
+      let r = sqrt((f32(k) + 0.5) / 64.0) * r2;
+      let o = vec2f(cos(a), sin(a)) * r;
+      openC = openC + skyAt(ss.xy + vec2f(o.x / asp, o.y), dims, ab);
+    }
+    openC = openC / 64.0;
+  }
+
+  let dt = clamp(F.time.y, 0.0, 0.1);
+  let up = logL > prev.r;                                   // scene got brighter -> exposure falls quickly
+  let kL = 1.0 - exp(-dt / select(1.4, 0.45, up));
+  let kS = 1.0 - exp(-dt / 0.05);
+  return vec4f(mix(prev.r, logL, kL), mix(prev.g, openD, kS), mix(prev.b, openC, kS), 1.0);
+}
+
+// --------------------------------------------------- Pass 7: cinema composite
+fn acesN(x: vec3f) -> vec3f {
+  return clamp((x * (2.51 * x + vec3f(0.03))) / (x * (2.43 * x + vec3f(0.59)) + vec3f(0.14)), vec3f(0.0), vec3f(1.0));
+}
+fn toneMap(x: vec3f) -> vec3f {
+  let l = max(luma(x), 1e-4);
+  let white = max(F.jitterEx.x, 2.0);
+  var t = acesN(x * 0.62);
+  let th = acesN(vec3f(l * 0.62)).x;
+  var tH = x * (th / l);
+  tH = tH / max(1.0, max(tH.x, max(tH.y, tH.z)));
+  t = mix(t, tH, smoothstep(0.8, 6.0, l) * 0.85);            // hue-preserving for bright saturated light
+  let pk = smoothstep(white * 0.35, white, l);                // HDR peak recovery: sun / glints go clean white
+  return mix(t, vec3f(1.0), pk * 0.6);
+}
+fn oetf(c: vec3f) -> vec3f {
+  let k = max(c, vec3f(0.0));
+  return select(k * 12.92, 1.055 * pow(k, vec3f(1.0 / 2.4)) - vec3f(0.055), k > vec3f(0.0031308));
+}
+fn hexD(p: vec2f) -> f32 { let q = abs(p); return max(q.x * 0.866025 + q.y * 0.5, q.y); }
+
+fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
+  return textureSampleLevel(tSrc, sampL, uv, 0.0).rgb + bm * textureSampleLevel(tBloom, sampL, uv, 0.0).rgb;
+}
+
+@fragment fn comp(in: VOut) -> @location(0) vec4f {
+  let rdims = vec2f(textureDimensions(tSrc));
+  let idims = vec2i(textureDimensions(tSrc));
+  let asp = F.res.x * F.res.w;
+  let drs = select(1.0, F.camUp.w, F.camUp.w > 0.05);
+  let uv = in.pos.xy / (F.res.xy / drs);
+  let bm = select(0.14, F.jitterEx.y, F.jitterEx.y > 0.0);
+  let wet = clamp(F.weather.w, 0.0, 1.0);
+
+  // --- wide-angle action-cam barrel + radial chromatic aberration
+  let k = 0.045;
+  let ca = 0.0032;
+  let p = (uv * 2.0 - vec2f(1.0)) * vec2f(asp, 1.0);
+  let r2 = dot(p, p) / (asp * asp + 1.0);
+  let pG = p * ((1.0 + k * r2) / (1.0 + k));
+  let pR = pG * (1.0 + ca * r2);
+  let pB = pG * (1.0 - ca * r2);
+  let uvG = (pG / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
+  let uvR = (pR / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
+  let uvB = (pB / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
+
+  // --- exposure
+  let ad = textureLoad(tAdapt, vec2i(0), 0);
+  let avgL = exp(ad.r);
+  let gloom = mix(0.3333, 0.0, smoothstep(0.05, 0.5, avgL));         // +1/3 EV in gorge gloom
+  let gain = select(1.0, F.camPos.w, F.camPos.w > 0.01);
+  let expo = clamp(0.18 / avgL * exp2(gloom) * gain, 0.004, 64.0);
+  let openS = ad.g;
+  let nearS = ad.b;
+
+  // --- scene taps (render-resolution texels)
+  let tx = 1.0 / rdims;
+  let cG = hdrAt(uvG, bm);
+  let c0 = vec3f(hdrAt(uvR, bm).r, cG.g, hdrAt(uvB, bm).b) * expo;
+  let cN = hdrAt(uvG + vec2f(0.0, -tx.y), bm) * expo;
+  let cS = hdrAt(uvG + vec2f(0.0, tx.y), bm) * expo;
+  let cE = hdrAt(uvG + vec2f(tx.x, 0.0), bm) * expo;
+  let cW = hdrAt(uvG + vec2f(-tx.x, 0.0), bm) * expo;
+
+  // --- silhouette detection (pilot <-> streaked cliff) via velocity tag + depth
+  let ab = projAB();
+  let ip = clamp(vec2i(uvG * rdims), vec2i(0), idims - vec2i(1));
+  let vC = textureLoad(tVel, ip, 0);
+  let dC = linD(depthPx(ip, idims), ab);
+  var edge = 0.0;
+  let nbr = array<vec2i, 4>(vec2i(0, -1), vec2i(0, 1), vec2i(1, 0), vec2i(-1, 0));
+  for (var n = 0; n < 4; n = n + 1) {
+    let q = clamp(ip + nbr[n], vec2i(0), idims - vec2i(1));
+    let vq = textureLoad(tVel, q, 0);
+    let dq = linD(depthPx(q, idims), ab);
+    let pilotEdge = select(0.0, 1.0, isPilot(vq.z) != isPilot(vC.z));
+    let depthEdge = smoothstep(0.10, 0.35, abs(log2((dq + 0.1) / (dC + 0.1))));
+    edge = max(edge, max(pilotEdge, depthEdge * 0.6));
+  }
+
+  // --- anti-ringing contrast-adaptive sharpening (5-tap, in compressed space)
+  let cc0 = c0 / (1.0 + luma(c0));
+  let ccN = cN / (1.0 + luma(cN));
+  let ccS = cS / (1.0 + luma(cS));
+  let ccE = cE / (1.0 + luma(cE));
+  let ccW = cW / (1.0 + luma(cW));
+  let mn = min(min(ccN, ccS), min(min(ccE, ccW), cc0));
+  let mx = max(max(ccN, ccS), max(max(ccE, ccW), cc0));
+  let amp = sqrt(clamp(min(mn, vec3f(1.0) - mx) / max(mx, vec3f(1e-4)), vec3f(0.0), vec3f(1.0)));
+  let sharp = clamp(select(0.45, F.shadowP.w, F.shadowP.w > 0.0), 0.0, 1.0);
+  let wgt = amp * (-1.0 / mix(8.0, 5.0, sharp)) * (1.0 - edge);
+  var cs = (cc0 + (ccN + ccS + ccE + ccW) * wgt) / (vec3f(1.0) + 4.0 * wgt);
+  cs = clamp(cs, mn, mx);
+  let aa = (cc0 * 2.0 + ccN + ccS + ccE + ccW) / 6.0;      // silhouette AA: soften only on tag/depth edges
+  cs = mix(cs, aa, edge * 0.55);
+  var col = cs / max(vec3f(1.0) - vec3f(luma(cs)), vec3f(1e-3));
+
+  // --- wet lens veil
+  col = mix(col, textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb * expo * 1.6, 0.22 * wet) + vec3f(0.006) * wet;
+
+  // --- diffraction star-rays + veiling glare (peak when the sun grazes a ridge / arch)
+  let ss = sunScreen();
+  let sunFront = smoothstep(0.1, 0.85, dot(F.camFwd.xyz, F.sunDir.xyz));
+  var sunLit = 0.0;
+  if (ss.z > 0.0) {
+    let margin = min(min(ss.x, 1.0 - ss.x), min(ss.y, 1.0 - ss.y));
+    sunLit = smoothstep(-0.35, 0.05, margin);
+    let pa = (uv - ss.xy) * vec2f(asp, 1.0);
+    let r = length(pa);
+    let roll = atan2(F.camRight.z, F.camUp.z);
+    let th = atan2(pa.y, pa.x) + roll;
+    let cs3 = abs(cos(3.0 * th));
+    let spike = pow(cs3, 64.0) * 0.8 + pow(cs3, 8.0) * 0.12;
+    let peak = 4.0 * openS * (1.0 - openS);
+    let starAmp = 0.18 * openS + 1.7 * peak;
+    let star = spike * 0.05 / (r + 0.010) * exp(-r * 3.5);
+    let halo = exp(-r * 3.2) * 0.05 * nearS * (1.0 - 0.5 * openS) + exp(-r * 16.0) * 0.20 * peak;
+    let sc = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
+    col = col + sc * (star * starAmp + halo) * sunLit;
+  }
+
+  // --- 6 front-element dust specks (out-of-focus hex bokeh, only visible when lit)
+  var dust = array<vec4f, 6>(
+    vec4f(0.18, 0.27, 0.030, 0.0), vec4f(0.77, 0.19, 0.022, 1.0), vec4f(0.64, 0.71, 0.036, 2.0),
+    vec4f(0.31, 0.78, 0.018, 3.0), vec4f(0.90, 0.58, 0.026, 4.0), vec4f(0.47, 0.12, 0.014, 5.0));
+  let bloomMean = luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo;
+  let dustLight = 0.03 + 1.1 * nearS * sunFront * sunLit + 0.35 * min(bloomMean, 3.0);
+  for (var i = 0; i < 6; i = i + 1) {
+    let dd = (uv - dust[i].xy) * vec2f(asp, 1.0);
+    let h = hexD(dd) / dust[i].z;
+    let m = (1.0 - smoothstep(0.82, 1.0, h)) * (0.55 + 0.45 * smoothstep(0.55, 1.0, h));
+    col = col + vec3f(1.0, 0.93, 0.82) * (m * dustLight * 0.10);
+  }
+
+  // --- 8 dynamic condensation droplets (refract + sun rim-glints)
+  let sunAspDir = normalize((ss.xy - uv) * vec2f(asp, 1.0) + vec2f(1e-4));
+  for (var i = 0; i < 8; i = i + 1) {
+    let dr = F.lensDrops[i];
+    if (dr.z <= 1e-4) { continue; }
+    let rel = (uv - dr.xy) * vec2f(asp, 1.0);
+    let outDir = normalize((dr.xy - vec2f(0.5)) * vec2f(asp, 1.0) + vec2f(1e-4));
+    let tail = -outDir * dr.w * dr.z * 5.0;                 // streak trails back toward the centre
+    let tl2 = max(dot(tail, tail), 1e-8);
+    let hh = clamp(dot(rel, tail) / tl2, 0.0, 1.0);
+    let radHere = dr.z * (1.0 - 0.45 * hh);
+    let q = rel - tail * hh;
+    let rr = length(q) / radHere;
+    if (rr < 1.0) {
+      let mask = smoothstep(1.0, 0.86, rr);
+      let n2 = q / radHere;
+      let uvRef = dr.xy - ((uv - dr.xy) * 0.7);              // inverted, magnified image
+      var refr = hdrAt(uvRef, bm) * expo;
+      refr = mix(refr, col, 0.12);
+      var dc = mix(col, refr, mask * 0.92);
+      let rim = smoothstep(0.72, 0.97, rr);
+      dc = dc * (1.0 - 0.38 * rim * mask);
+      let lightAmt = 0.12 + 1.6 * nearS * sunFront * sunLit;
+      let glint = pow(clamp(dot(n2, sunAspDir), 0.0, 1.0), 6.0) * smoothstep(0.55, 0.95, rr);
+      let caustic = pow(clamp(-dot(n2, sunAspDir), 0.0, 1.0), 4.0) * smoothstep(0.30, 0.80, rr);
+      let warm = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
+      dc = dc + warm * (glint * 2.2 + caustic * 0.9) * lightAmt * mask;
+      col = dc;
+    }
+  }
+
+  // --- crash soil on the lens (corners first)
+  let soil = clamp(F.sunE.w, 0.0, 1.0);
+  col = mix(col, col * vec3f(0.74, 0.64, 0.52), soil * 0.45 * smoothstep(0.3, 1.0, r2));
+
+  // --- 3-zone spatial white balance: sunlit near rock / sky-lit gorge shadow / distant fjord haze
+  let farW = smoothstep(150.0, 700.0, dC);
+  let skyM = smoothstep(SKY_D * 0.8, SKY_D, dC);
+  let nearW = 1.0 - farW;
+  let amb = clamp(vC.w, 0.0, 1.0);
+  let sunW = nearW * (1.0 - smoothstep(0.35, 0.80, amb));
+  let shdW = nearW - sunW;
+  var g = sunW * vec3f(1.020, 0.995, 0.955) + shdW * vec3f(1.070, 1.000, 0.920) + farW * vec3f(0.970, 1.000, 1.045);
+  g = mix(g, vec3f(1.0), skyM);
+  col = col * g * (luma(col) / max(luma(col * g), 1e-4));
+
+  // --- ACES + peak recovery, grain, OETF
+  var o = oetf(toneMap(col));
+  let lum = luma(o);
+  let n = ign(in.pos.xy, F.time.w) + ign(in.pos.yx * 1.37 + vec2f(41.0, 7.0), F.time.w + 31.0) - 1.0;
+  let gw = 0.35 + 1.4 * lum * (1.0 - lum);
+  o = o + vec3f(n * 0.020 * gw);
+  return vec4f(clamp(o, vec3f(0.0), vec3f(1.0)), 1.0);
+}
