@@ -154,7 +154,8 @@ fn wcEnvBandP(d: vec3f, band: f32) -> vec3f {
   let v = (band + clamp(0.5 - asin(clamp(d.z, -1.0, 1.0)) / WC_PI, 0.02, 0.98)) / 6.0;
   let t = textureSampleLevel(envPrefilteredT, sW, vec2f(u, v), 0.0);
   let range = F.reserved[0].w;
-  return t.rgb * t.a * select(16.0, range, range > 0.0);
+  let raw = t.rgb * t.a * select(16.0, range, range > 0.0);
+  return raw * (1.0 + 0.25 * wcDayMix()) + wcSkyBoost(d, band);
 }
 fn wcEnvIrradP(N: vec3f) -> vec3f { return wcEnvBandP(N, 0.0); }
 fn wcEnvSpecP(R: vec3f, rough: f32) -> vec3f {
@@ -823,11 +824,11 @@ fn fsPilot(i: POut) -> FO {
   let amScalar = mix(a0 * i.oc.x, min(a0, i.oc.x), 0.70) * m.occ * (1.0 - 0.30 * max(hollow, 0.0)) * keyMod;
 
   // Blend probe directional radiance (wcLit) with PRT bent-normal prefiltered HDRI irradiance
-  let probeE = wcLit(rival, P, bd);
+  let probeE = wcLit(rival, P, bd) * (1.0 + 0.45 * wcDayMix());
   let hdriE = wcEnvIrradP(bd);
-  let e0 = mix(probeE, hdriE, 0.28);
-  let mb = multiBounceAO(wcSat(amScalar), m.alb);
-  var amb = e0 * mb * (1.0 + dpGorge * select(0.35, 1.15, isCloth || part == 6u));
+  let e0 = mix(probeE, hdriE, 0.48) + vec3f(0.16, 0.21, 0.29) * wcGiLift();
+  let mb = multiBounceAO(wcSat(max(amScalar, 0.28)), max(m.alb, vec3f(0.06)));
+  var amb = e0 * mb * (1.15 + dpGorge * select(0.45, 1.25, isCloth || part == 6u));
 
   // Relief contrast in shade (low-sun line 435)
   let relBoost = clamp(pow(wcLuma(softLight(rival, P, N)) / max(wcLuma(softLight(rival, P, Ng)), 1e-5), select(0.75, mix(1.45, 0.85, sw), isCloth)), 0.42, 1.85);

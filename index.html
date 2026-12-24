@@ -12,6 +12,7 @@
     body{color:#f4ede2;font:500 14px/1.4 "Inter","SF Pro Text","Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
     #wc-canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block;touch-action:none;outline:none;cursor:grab}
     #wc-canvas:active{cursor:grabbing}
+    #wc-ar{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block;pointer-events:none;z-index:5}
     #wc-load{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(24px,6vw,72px);
       background:radial-gradient(120% 90% at 70% 20%,#3a2618 0%,#1a120c 45%,#0d0a08 100%);transition:opacity .7s ease}
     #wc-load.wc-gone{opacity:0;pointer-events:none}
@@ -29,11 +30,12 @@
 </head>
 <body>
   <canvas id="wc-canvas" tabindex="0" aria-label="Wing Canyon flight view"></canvas>
+  <canvas id="wc-ar" aria-hidden="true"></canvas>
   <div id="wc-hud-root"></div>
   <section id="wc-load" aria-live="polite">
     <div class="k">WING CANYON · 风峡翼装</div>
     <h1>Low-Sun Fjord</h1>
-    <p>贴壁竞速穿越挪威峡湾，或按 <b>T</b> 开启上升热气流无限自由飞 · 按 <b>Esc</b> 暂停与查看设置说明。<br><span style="font-size:12px;opacity:.78">Carve ray-traced granite walls, beat Soren, or press T for Thermal Free-Flight.</span></p>
+    <p><b>WASD</b> 操控翼装穿环特技与贴壁竞速 · <b>鼠标拖拽 / 滚轮</b> 360° 自由环视看遍峡湾 · 按 <b>T</b> 开启上升热气流无限飞 · <b>Esc</b> 设置与玩法说明。</p>
     <div id="wc-bar"><i></i></div>
     <div id="wc-meta"><span id="wc-phase">Preparing</span><span id="wc-bytes">0.0 / 0.0 MB</span></div>
     <button id="wc-start" type="button">Click to fly · 点击起飞</button>

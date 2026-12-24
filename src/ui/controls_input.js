@@ -62,6 +62,7 @@ export class FlightControls {
     this.bulletTimeScale = options.bulletTimeScale ?? BULLET_TIME_SCALE;
     this.bulletTimeMode = options.bulletTimeMode ?? 'toggle'; // 'toggle' | 'hold'
     this.pointerGlide = Boolean(options.pointerGlide ?? false);
+    this.pointerSteer = options.pointerSteer !== undefined ? Boolean(options.pointerSteer) : true;
     this.camMode = clamp((options.initialCamMode ?? 0) | 0, 0, 2);
 
     this._callbacks = {
@@ -75,6 +76,10 @@ export class FlightControls {
       thermal: options.onThermal ?? null,
       recover: options.onRecover ?? null,
       help: options.onHelp ?? null,
+      recenterLook: options.onRecenterLook ?? null,
+      hoverLook: options.onHoverLook ?? null,
+      gameMode: options.onGameMode ?? null,
+      lighting: options.onLighting ?? null,
       action: options.onAction ?? null,
     };
 
@@ -130,6 +135,19 @@ export class FlightControls {
 
   toggleBulletTime() {
     return this.setBulletTime(!this._bulletTime);
+  }
+
+  setPointerSteer(enabled) {
+    this.pointerSteer = Boolean(enabled);
+    if (!this.pointerSteer) {
+      this._dragging = false;
+      this._dragPointerId = null;
+      this._pointerRawX = 0;
+      this._pointerRawY = 0;
+      this._pointerPitch = 0;
+      this._pointerRoll = 0;
+    }
+    return this.pointerSteer;
   }
 
   setPointerGlide(enabled) {
@@ -258,6 +276,18 @@ export class FlightControls {
     } else if (code === 'KeyH' || code === 'h' || code === 'H' || (code === 'Slash' && e?.shiftKey) || code === '?') {
       this._callbacks.help?.();
       this._emitAction('help');
+    } else if (code === 'KeyQ' || code === 'q' || code === 'Q') {
+      this._callbacks.recenterLook?.();
+      this._emitAction('recenterLook');
+    } else if (code === 'KeyX' || code === 'x' || code === 'X') {
+      this._callbacks.hoverLook?.();
+      this._emitAction('hoverLook');
+    } else if (code === 'KeyF' || code === 'f' || code === 'F') {
+      this._callbacks.gameMode?.();
+      this._emitAction('gameMode');
+    } else if (code === 'KeyL' || code === 'l' || code === 'L') {
+      this._callbacks.lighting?.();
+      this._emitAction('lighting');
     }
   }
 
@@ -273,6 +303,7 @@ export class FlightControls {
   }
 
   _handlePointerDown(e) {
+    if (!this.pointerSteer || e?.altKey) return;
     if (isInteractiveElement(e?.target)) return;
     if (typeof e?.button === 'number' && e.button !== 0) return;
     this._dragging = true;
@@ -448,7 +479,7 @@ export class FlightControls {
     const kbBoost = Number(this._hasKey('KeyE', 'e', 'E'));
 
     // 2. Pointer / Trackpad drag or explicit glide with deadzone + exponential curve + light smoothing
-    const pActive = this._dragging || this.pointerGlide;
+    const pActive = this.pointerSteer && (this._dragging || this.pointerGlide);
     const pRollTarget = pActive ? applyResponseCurve(this._pointerRawX, this.pointerDeadzone, this.pointerExponent) : 0;
     const pPitchTarget = pActive ? applyResponseCurve(this._pointerRawY, this.pointerDeadzone, this.pointerExponent) : 0;
     if (safeDt > 0) {

@@ -2115,7 +2115,8 @@ export class WingRenderer {
     this._drs = num(sim.drs, 1);
     return {
       t, dt, pilot, rival, cam: { pos: camPos, fwd, up: upHint, fovY },
-      wallProx: num(sim.wallProx ?? P.wallProx, 99), debugMode: num(sim.debugMode, 0), exposure: sim.exposure,
+      wallProx: num(sim.wallProx ?? P.wallProx, 99), debugMode: num(sim.debugMode, 0),
+      exposure: sim.exposure, exposureGain: sim.exposureGain, lighting: sim.lighting || null,
       sunVisible: clamp(num(sim.sunVisible, 1), 0, 1), rush: sim.rush || null, shutter: num(sim.shutterScale, 0.5),
       toneMapWhite: num(sim.toneMapWhite, 11.2), bloomMix: num(sim.bloomMix, 0.04), lensWetness: num(sim.lensWetness, 0),
     };
@@ -2167,10 +2168,16 @@ export class WingRenderer {
     const pl = this.probes.sample(pp[0], pp[1], pp[2]);
     let meanL = 0;
     for (let d = 0; d < 6; d++) meanL += luma([pl[d * 3], pl[d * 3 + 1], pl[d * 3 + 2]]) / 6;
-    const target = 0.16 / Math.max(0.6 * meanL + 0.4 * (luma(sunE) * 0.25) / Math.PI, 1e-3);
+    const userGain = num(s.exposureGain, 1);
+    const target = (0.28 * userGain) / Math.max(0.6 * meanL + 0.4 * (luma(sunE) * 0.25) / Math.PI, 1e-3);
     if (typeof s.exposure === 'number') this.exposure = s.exposure;
     else this.exposure += (target - this.exposure) * (1 - Math.exp(-s.dt * 1.5));
-    f.set([...s.cam.pos, this.exposure], O.camPos);
+    // PostPipeline runs its own 35-zone GPU auto-exposure and reads F.camPos.w as user exposureGain (1.0 = neutral).
+    // Passing this.exposure (~0.34) when this.post != null previously caused a -1.55 EV double-exposure darkening bug!
+    const postGain = typeof s.exposure === 'number'
+      ? clamp(s.exposure / Math.max(target / Math.max(userGain, 0.05), 1e-3), 0.1, 16)
+      : userGain;
+    f.set([...s.cam.pos, this.post ? postGain : this.exposure], O.camPos);
     f.set([...(prev ? prev.camPos : s.cam.pos), s.dt], O.camPosPrev);
     f.set([...right, (2 * tanH) / H], O.camRight);
     f.set([...up, this._drs ?? 1], O.camUp);
@@ -2243,6 +2250,8 @@ export class WingRenderer {
     }
     f.set([Z_NEAR, Z_FAR, 1, this.skyRGBM || 0], O.reserved);
     f.set([1, 1, num(fx?.seaGust, 0), BIRD_COUNT], O.reserved + 4);
+    const lgt = s.lighting;
+    f.set(lgt ? [num(lgt.dayMix, 0.88), num(lgt.giLift, 1.12), num(s.exposureGain, 1), 1] : [0.88, 1.12, 1, 1], O.reserved + 8);
   }
 
   _updateSkin(inst, pose, t) {

@@ -43,7 +43,8 @@ fn wcEnvBand(d: vec3f, band: f32) -> vec3f {
   let v = (band + clamp(0.5 - asin(clamp(d.z, -1.0, 1.0)) / WC_PI, 0.02, 0.98)) / 6.0;
   let t = textureSampleLevel(envPrefilteredT, sW, vec2f(u, v), 0.0);
   let range = F.reserved[0].w;
-  return t.rgb * t.a * select(16.0, range, range > 0.0);
+  let raw = t.rgb * t.a * select(16.0, range, range > 0.0);
+  return raw * (1.0 + 0.25 * wcDayMix()) + wcSkyBoost(d, band);
 }
 fn wcEnvIrrad(N: vec3f) -> vec3f { return wcEnvBand(N, 0.0); }
 fn wcEnvSpec(R: vec3f, rough: f32) -> vec3f {
@@ -67,14 +68,18 @@ fn lift(E: vec3f, P: vec3f, N: vec3f, sh: f32) -> vec3f {
   let d = distance(P, F.camPos.xyz);
   let upL = wcUpLuma();
   let dm = wcDim(E);
-  let sunScale = clamp(wcLuma(F.sunE.rgb) / 11.5, 0.25, 1.35) * (0.40 + 0.60 * F.sunDir.w);
+  let gi = wcGiLift();
+  let sunScale = clamp(wcLuma(F.sunE.rgb) / 11.5, 0.35, 1.45) * (0.55 + 0.45 * F.sunDir.w);
   let Lh = normalize(vec3f(F.sunDir.xy, 0.0) + vec3f(1e-4, 0.0, 0.0));
-  let oppWall = wcSat(0.5 - 0.5 * dot(N, Lh)) * (1.0 - smoothstep(160.0, 420.0, d));
-  let floorBounce = wcSat(0.45 - 0.55 * N.z);
-  let nearBounce = smoothstep(85.0, 18.0, d) * dm;
-  let warmBoost = mix(vec3f(1.0), vec3f(1.65, 1.34, 1.06), nearBounce * (1.0 - 0.5 * sh));
-  let bounce = vec3f(0.115, 0.090, 0.068) * upL * sunScale * (0.65 * oppWall + 0.45 * floorBounce + 0.35 * nearBounce);
-  return (calm(E) * warmBoost + bounce) * facing(N.z);
+  let oppWall = wcSat(0.55 - 0.45 * dot(N, Lh)) * (1.0 - 0.45 * smoothstep(240.0, 1200.0, d));
+  let floorBounce = wcSat(0.55 - 0.55 * N.z);
+  let skyFill = wcSat(0.50 + 0.50 * N.z);
+  let nearBounce = smoothstep(120.0, 20.0, d) * dm;
+  let warmBoost = mix(vec3f(1.0), vec3f(1.55, 1.32, 1.08), nearBounce * (1.0 - 0.5 * sh));
+  // Physical sunlit canyon wall + valley floor + sky scatter multi-bounce GI (eliminates pitch-black arch & cliff shadows!)
+  let sunBounce = F.sunE.rgb * WC_INV_PI * vec3f(0.088, 0.074, 0.060) * (0.34 + 0.66 * oppWall + 0.45 * floorBounce) * gi;
+  let skyBounce = vec3f(0.095, 0.135, 0.20) * upL * sunScale * (0.45 + 0.55 * skyFill) * gi;
+  return (calm(E) * warmBoost + sunBounce + skyBounce) * facing(N.z);
 }
 
 // Norwegian Lysefjord / Kjerag dark charcoal-slate gneiss & granite calibration
@@ -83,21 +88,21 @@ fn gneiss(tx: vec3f, P: vec3f, N: vec3f) -> vec3f {
   let fold = wcFb2(vec2f(q * 0.018, P.z * 0.024));
   let strata = wcFb2(vec2f(q * 0.0085 + fold * 1.4, P.z * 0.115 + fold * 2.2));
   let microBand = wcVn2(vec2f(q * 0.035, P.z * 0.42 + fold * 4.0));
-  let rawL = clamp(wcLuma(tx), 0.010, 0.88);
-  let normL = clamp(pow(rawL / 0.27, 1.22) * 0.172, 0.018, 0.38);
-  let coolSlate = vec3f(0.88, 0.92, 1.00);
-  let warmFeldspar = vec3f(1.13, 1.01, 0.88);
+  let rawL = clamp(wcLuma(tx), 0.020, 0.90);
+  let normL = clamp(pow(rawL / 0.26, 1.05) * 0.215, 0.045, 0.42);
+  let coolSlate = vec3f(0.90, 0.94, 1.02);
+  let warmFeldspar = vec3f(1.14, 1.02, 0.89);
   let bandTint = mix(coolSlate, warmFeldspar, smoothstep(0.26, 0.74, strata * 0.72 + microBand * 0.28));
-  var stone = mix(vec3f(normL) * bandTint, tx * 0.40, 0.20);
-  let quartz = smoothstep(0.79, 0.93, microBand * 0.6 + strata * 0.4);
-  stone = mix(stone, stone * vec3f(1.40, 1.37, 1.33), quartz * 0.36);
+  var stone = mix(vec3f(normL) * bandTint, tx * 0.56, 0.24);
+  let quartz = smoothstep(0.76, 0.92, microBand * 0.6 + strata * 0.4);
+  stone = mix(stone, stone * vec3f(1.38, 1.35, 1.31), quartz * 0.38);
   let beddingDark = smoothstep(0.56, 0.84, wcVn2(vec2f(q * 0.045, P.z * 0.16 + fold * 1.8))) * (1.0 - 0.5 * abs(N.z));
-  stone *= 1.0 - 0.26 * beddingDark;
-  let seepGully = smoothstep(0.66, 0.88, wcFb2(vec2f(q * 0.075, P.z * 0.014))) * (1.0 - abs(N.z));
-  stone *= 1.0 - 0.42 * seepGully;
+  stone *= 1.0 - 0.20 * beddingDark;
+  let seepGully = smoothstep(0.68, 0.90, wcFb2(vec2f(q * 0.075, P.z * 0.014))) * (1.0 - abs(N.z));
+  stone *= 1.0 - 0.26 * seepGully;
   let lichen = smoothstep(0.68, 0.88, wcFb2(P.xy * 0.28 + P.z * 0.09)) * smoothstep(0.62, 0.92, N.z);
-  stone = mix(stone, stone * vec3f(0.88, 0.96, 0.80), lichen * 0.30);
-  return clamp(stone, vec3f(0.022), vec3f(0.41));
+  stone = mix(stone, stone * vec3f(0.90, 0.98, 0.82), lichen * 0.30);
+  return clamp(stone, vec3f(0.055), vec3f(0.48));
 }
 
 // Derivative-free tangent frame constructor (takes pre-hoisted dPx, dPy, dUVx, dUVy!)
@@ -515,8 +520,8 @@ fn fsTerrain(i: WOut) -> FO {
   if (wet > 0.01) { terrSpec = min(terrSpec * 0.35, vec3f(0.12)); }
   else { terrSpec = min(terrSpec, vec3f(0.048)); }
   let direct = sunC * (alb * WC_INV_PI * nl * flatK + terrSpec);
-  let skyVis = wcSat(i.lv.y);
-  let cav = mix(1.0, wcSat(i.lv.z), 0.7) * mix(un, 1.0, 0.65 * sh) * (1.0 - 0.38 * scrubShadow);
+  let skyVis = mix(0.38, 1.0, wcSat(i.lv.y));
+  let cav = mix(1.0, max(wcSat(i.lv.z), 0.36), 0.62) * mix(un, 1.0, 0.65 * sh) * (1.0 - 0.34 * scrubShadow);
   let amb = lift(wcEnvIrrad(Nm) * skyVis, P, Nm, sh);
   let ambD = alb * amb * multiBounceAO(cav, alb);
   let R = reflect(-V, Nm);

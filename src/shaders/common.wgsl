@@ -201,18 +201,49 @@ fn wcEquirect(d: vec3f) -> vec2f {
   let el = asin(clamp(d.z, -1.0, 1.0));
   return vec2f(fract(az * 0.15915494 + 1.0), clamp(0.5 - el * WC_INV_PI, 0.002, 0.998));
 }
+fn wcDayMix() -> f32 {
+  return select(0.88, clamp(F.reserved[2].x, 0.0, 1.6), F.reserved[2].w > 0.5);
+}
+fn wcGiLift() -> f32 {
+  return select(1.12, clamp(F.reserved[2].y, 0.3, 2.5), F.reserved[2].w > 0.5);
+}
+// Physical Nordic clear-sky Rayleigh scatter + warm low-sun Mie horizon glow
+fn wcSkyBoost(d: vec3f, band: f32) -> vec3f {
+  let dm = wcDayMix();
+  if (dm <= 0.001) { return vec3f(0.0); }
+  let dn = normalize(d + vec3f(0.0, 0.0, 1e-6));
+  let sunD = normalize(F.sunDir.xyz + vec3f(0.0, 0.0, 1e-6));
+  if (band < 0.5) {
+    // Diffuse hemisphere irradiance (band 0): luminous cobalt-sky zenith + warm sunlit-granite bounce
+    let upW = wcSat(0.54 + 0.46 * dn.z);
+    let sunW = pow(wcSat(dot(dn, sunD)), 2.0);
+    return (vec3f(0.42, 0.62, 0.96) * upW + vec3f(0.54, 0.43, 0.30) * (0.85 - 0.45 * upW + 0.55 * sunW)) * dm;
+  }
+  let el = clamp(dn.z, -0.10, 1.0);
+  let mu = wcSat(dot(dn, sunD));
+  let zenith = vec3f(0.15, 0.38, 0.94);
+  let horizon = vec3f(0.48, 0.62, 0.82);
+  let mie = vec3f(1.08, 0.76, 0.45) * (0.34 * pow(mu, 5.0) + 0.24 * pow(mu, 18.0));
+  let ray = mix(horizon, zenith, pow(wcSat(el), 0.46)) + mie;
+  let roughAtten = mix(1.0, 0.68, clamp((band - 1.0) * 0.25, 0.0, 1.0));
+  return ray * roughAtten * dm * smoothstep(-0.16, 0.05, dn.z);
+}
 fn wcSkyDecode(c: vec4f) -> vec3f {
   let r = F.reserved[0].w;
   if (r > 0.0) { return c.rgb * c.a * r; }
   return c.rgb;
 }
 fn sky(d: vec3f) -> vec3f {
-  return wcSkyDecode(textureSampleLevel(skyT, sW, wcEquirect(d), 0.0));
+  let raw = wcSkyDecode(textureSampleLevel(skyT, sW, wcEquirect(d), 0.0));
+  let cloudMod = clamp(0.76 + 0.45 * wcLuma(raw), 0.74, 1.30);
+  return raw * (1.0 + 0.14 * wcDayMix()) + wcSkyBoost(d, 1.0) * cloudMod;
 }
 fn envR(d: vec3f, rough: f32) -> vec3f {
   let mips = max(f32(textureNumLevels(skyT)) - 1.0, 0.0);
   let lod = clamp(sqrt(wcSat(rough)) * (mips - 0.5), 0.0, mips);
-  return wcSkyDecode(textureSampleLevel(skyT, sW, wcEquirect(d), lod));
+  let raw = wcSkyDecode(textureSampleLevel(skyT, sW, wcEquirect(d), lod));
+  let band = select(1.0 + rough * 4.0, 0.0, rough > 0.92);
+  return raw * (1.0 + 0.12 * wcDayMix()) + wcSkyBoost(d, band);
 }
 // mean upper-hemisphere sky radiance (diffuse ambient for un-probed surfaces)
 fn wcSkyAmb() -> vec3f {
@@ -559,8 +590,8 @@ fn liftShade(amb: vec3f, N: vec3f, alb: vec3f) -> vec3f {
   let Lh = normalize(vec3f(F.sunDir.xy, 0.0) + vec3f(0.0, 0.0, 1e-4));
   let away = 0.5 - 0.5 * dot(N, Lh);          // looks at the sun-lit opposite wall
   let down = wcSat(0.5 - 0.5 * N.z);          // looks at the sun-lit talus / floor
-  let rockTint = vec3f(0.30, 0.24, 0.17) * mix(vec3f(1.0), alb / max(wcLuma(alb), 0.02), 0.12);
-  let bounce = F.sunE.rgb * rockTint * WC_INV_PI * (0.10 * away + 0.06 * down) * F.sunDir.w;
+  let rockTint = vec3f(0.34, 0.28, 0.21) * mix(vec3f(1.0), alb / max(wcLuma(alb), 0.02), 0.15);
+  let bounce = F.sunE.rgb * rockTint * WC_INV_PI * (0.16 * away + 0.11 * down + 0.05) * max(F.sunDir.w, 0.35) * wcGiLift();
   return a + bounce;
 }
 

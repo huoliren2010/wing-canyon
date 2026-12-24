@@ -497,10 +497,53 @@ export class WingSound {
   }
 
   setVolume(v) {
-    this.volume = clamp(v, 0, 1.2);
+    this.volume = clamp(v, 0, 1.4);
     if (!this.muted && !this.paused && this.ctx && this.nodes.masterGain) {
       this.nodes.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.04);
     }
+  }
+
+  playRingChime(combo = 1, perfect = false) {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    const semis = Math.min(12, Math.max(0, (combo | 0) - 1));
+    const root = 523.25 * Math.pow(2, semis / 12);
+    const ratios = perfect ? [1, 1.25, 1.5, 2] : [1, 1.5];
+    ratios.forEach((r, idx) => {
+      try {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = idx === 0 ? 'triangle' : 'sine';
+        const t0 = now + idx * 0.032;
+        osc.frequency.setValueAtTime(root * r, t0);
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.linearRampToValueAtTime((perfect ? 0.14 : 0.11) / (1 + idx * 0.35), t0 + 0.014);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + (perfect ? 0.52 : 0.34));
+        osc.connect(g);
+        g.connect(this.nodes.masterGain);
+        osc.start(t0);
+        osc.stop(t0 + 0.58);
+      } catch (_) {}
+    });
+  }
+
+  playThermalCatch() {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || this.paused) return;
+    const now = this.ctx.currentTime;
+    try {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(196, now);
+      osc.frequency.exponentialRampToValueAtTime(392, now + 0.42);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.10, now + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+      osc.connect(g);
+      g.connect(this.nodes.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.52);
+    } catch (_) {}
   }
 
   _playOneShot(key, { gain = 0.85, rate = 1.0, pan = 0.0, dest = null } = {}) {

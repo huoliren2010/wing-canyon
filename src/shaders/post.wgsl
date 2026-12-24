@@ -409,17 +409,17 @@ fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
       l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(0.032, -0.05), 0.0).rgb);
       l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(-0.032, 0.05), 0.0).rgb);
       l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(0.032, 0.05), 0.0).rgb);
-      l = clamp(l * 0.25, 1e-4, 10.0);
+      let zoneCap = mix(1.65, 4.8, smoothstep(0.18, 0.56, v));
+      l = clamp(l * 0.25, 2e-3, zoneCap);
       sumL = sumL + w * log(l);
       sumW = sumW + w;
       sumHi = sumHi + w * l * l;
       sumLum = sumLum + w * l;
     }
   }
-  // canyon-aware centre-weighted log meter + a gentle highlight hold-back: a bright fjord sea / sun-glint zone
-  // pulls exposure down a little so it never blows out, while the shaded gorge keeps its +0.33 stop lift in comp.
-  let hiL = clamp(sumHi / max(sumLum, 1e-5), 1e-4, 10.0);
-  let logL = mix(sumL / sumW, log(hiL), 0.16);
+  // Canyon-prioritized center/lower meter: prevents bright low-sun horizon from crushing canyon walls & wingsuit
+  let hiL = clamp(sumHi / max(sumLum, 1e-5), 2e-3, 4.8);
+  let logL = mix(sumL / sumW, log(hiL), 0.045);
 
   // sun occlusion: 49-tap depth query around the disc, 64-tap 4 degree corona
   var openD = 0.0;
@@ -462,8 +462,8 @@ fn acesN(x: vec3f) -> vec3f {
 fn toneMap(x: vec3f) -> vec3f {
   let l = max(luma(x), 1e-4);
   let white = max(F.jitterEx.x, 2.0);
-  var t = acesN(x * 0.62);
-  let th = acesN(vec3f(l * 0.62)).x;
+  var t = acesN(x * 0.72);
+  let th = acesN(vec3f(l * 0.72)).x;
   var tH = x * (th / l);
   tH = tH / max(1.0, max(tH.x, max(tH.y, tH.z)));
   t = mix(t, tH, smoothstep(0.8, 6.0, l) * 0.85);            // hue-preserving for bright saturated light
@@ -527,15 +527,15 @@ fn pc(uv: vec2f, bm: f32) -> vec3f {
   let uvR = (pR / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
   let uvB = (pB / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
 
-  // --- exposure (canyon-aware: +0.33 stop lift in a deep shaded gorge)
+  // --- exposure (luminous low-sun daylight target + canyon shade lift + user brightness gain)
   let ad = textureLoad(tAdapt, vec2i(0), 0);
-  let avgL = exp(ad.r);
+  let avgL = clamp(exp(ad.r), 0.035, 3.5);
   let probeLuma = F.probesPilot[3].w;
-  let probeGloom = select(0.0, 0.33 * smoothstep(0.12, 0.04, probeLuma), probeLuma > 1e-5);
-  let meterGloom = mix(0.33, 0.0, smoothstep(0.06, 0.55, avgL));
+  let probeGloom = select(0.0, 0.36 * smoothstep(0.16, 0.05, probeLuma), probeLuma > 1e-5);
+  let meterGloom = mix(0.36, 0.0, smoothstep(0.09, 0.65, avgL));
   let gloom = max(probeGloom, meterGloom);
   let gain = select(1.0, F.camPos.w, F.camPos.w > 0.01);
-  let expo = clamp(0.19 / avgL * exp2(gloom) * gain, 0.005, 64.0);
+  let expo = clamp(0.22 / avgL * exp2(gloom) * gain, 0.03, 64.0);
   let sunVis = ad.g;                                                  // 0 = sun fully hidden, 1 = fully open
   let nearS = ad.b;
 
@@ -679,14 +679,13 @@ fn pc(uv: vec2f, bm: f32) -> vec3f {
   let soil = clamp(F.sunE.w, 0.0, 1.0);
   col = mix(col, col * vec3f(0.74, 0.64, 0.52), soil * 0.45 * smoothstep(0.3, 1.0, r2));
 
-  // --- surround local contrast (wd = low-res mip luminance): lift backlit gorge walls, pines & pilot,
-  //     hold bright open sky / sea back so highlights never wash out
-  let wd = max(luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo, 0.012);
+  // --- surround local contrast (wd = low-res mip luminance): open up backlit gorge walls, arch underside, pines & pilot
+  let wd = max(luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo, 0.014);
   let skyM = smoothstep(SKY_D * 0.8, SKY_D, dC);
-  let liftPow = mix(0.10, 0.17, sunFront * sunLit) * (1.0 - skyM);
-  let surroundLift = clamp(pow(wd / 0.24, -liftPow), 0.90, 1.42);
-  col = col * mix(1.0, surroundLift, smoothstep(0.65, 0.04, wd));
-  col = col * (1.0 - 0.07 * smoothstep(1.1, 4.0, wd));                 // bright-surround holdback
+  let liftPow = mix(0.19, 0.29, sunFront * sunLit) * (1.0 - skyM);
+  let surroundLift = clamp(pow(wd / 0.34, -liftPow), 0.94, 1.82);
+  col = col * mix(1.0, surroundLift, smoothstep(0.75, 0.05, wd));
+  col = col * (1.0 - 0.06 * smoothstep(1.3, 4.4, wd));                 // bright-surround holdback
 
   // --- 3-zone film white balance read from the surround light:
   //     near sunlit = warm-neutral, near canyon shade = cool sky fill balanced by warm rock bounce,
@@ -701,11 +700,11 @@ fn pc(uv: vec2f, bm: f32) -> vec3f {
   col = col * g * (luma(col) / max(luma(col * g), 1e-4));
   col = col * (1.0 + 0.08 * shdW);                                    // warm lift in shaded near rock
 
-  // --- lens vignette + film toe contrast BEFORE the ACES shoulder (rich deep shadows, saturated colour)
-  col = col * (1.0 - 0.16 * pow(clamp(r2, 0.0, 1.2), 1.3));
+  // --- subtle optical vignette + gentle micro-contrast toe (keeps rock & pine depth crisp without crushing shadows!)
+  col = col * (1.0 - 0.11 * pow(clamp(r2, 0.0, 1.2), 1.35));
   {
     let lc = vec3f(max(luma(col), 1e-4));
-    col = col * pow(min(mix(col, lc, 0.6) / 0.36, vec3f(1.0)), vec3f(mix(0.22, 0.18, sunVis)));
+    col = col * pow(min(mix(col, lc, 0.5) / 0.28, vec3f(1.0)), vec3f(0.075));
   }
 
   // --- ACES + peak recovery + pure Nordic sky-blue chroma balance + luminance-weighted grain + exact IEC sRGB
