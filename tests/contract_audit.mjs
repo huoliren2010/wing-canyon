@@ -59,6 +59,10 @@ const OWNERSHIP = Object.freeze({
   'feat/v2-six-layer-renderer': [/^src\/shaders\/(common|world|pilot)\.wgsl$/, /^src\/gpu\/renderer\.js$/, /^src\/cull\/see\.js$/],
   'feat/v2-optics-loader-main': [/^src\/shaders\/(fx|post)\.wgsl$/, /^src\/gpu\/post_pipeline\.js$/, /^src\/sim\/fx_emitter\.js$/,
     /^src\/loader\/asset_loader\.js$/, /^src\/audio\/sound\.js$/, /^src\/main\.js$/, /^index\.html$/],
+  'feat/v3-world-pilot-shaders': [/^src\/shaders\/(common|skin|pilot|world)\.wgsl$/, /^src\/gpu\/renderer\.js$/, /^src\/cull\/see\.js$/],
+  'feat/v3-optics-camera-fx': [/^src\/shaders\/(fx|post)\.wgsl$/, /^src\/gpu\/post_pipeline\.js$/, /^src\/sim\/fx_emitter\.js$/,
+    /^src\/game\/camera_director\.js$/, /^tests\/camera_director\.test\.mjs$/, /^src\/loader\/asset_loader\.js$/],
+  'feat/v3-photoreal-baker': [/^pipeline\/bake_v3_photoreal\.py$/, /^pipeline\/bake_v2_photoreal\.py$/, /^assets\//],
   [SELF_BRANCH]: [/^tests\/contract_audit\.mjs$/, /^scripts\/headless_render_qa\.py$/],
 });
 

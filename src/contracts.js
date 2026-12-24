@@ -129,3 +129,13 @@ export const V2_STRIDES = Object.freeze({
   INST_FLOATS: 12,         // 48 B: iPosScale(worldX,worldY,worldZ,scale)(4), iRotSeed(yawRad,pitchRad,rollRad,seed01)(4), iLight(irradR,irradG,irradB,farSunVis)(4)
   WIRE_VERT_FLOATS: 10     // 40 B: p(3), tangent(3), a(uAlong, sagFrac, kind, signedRadiusM)(4)
 });
+
+
+// ============================================================================
+// V3 LOW-SUN PARITY: WOVEN GARMENT/EQUIPMENT DETAIL, WRINKLE TENSOR & PRT
+// ============================================================================
+export const G2_PILOT_V3_BINDINGS = Object.freeze({
+  envPrefilteredTex: 0, // texture_2d<f32> 6-roughness-level prefiltered HDRI atlas (RGBM16, 512x768)
+  suitArtAlbArr: 1,     // texture_2d_array<f32> 1024x1024 rgba8unorm-srgb: 0 ripstop_wing, 1 cordura_rig, 2 carbon_twill, 3 leather_glove_boot, 4 chest_wing_emblem
+  suitArtNrmArr: 2      // texture_2d_array<f32> 1024x1024 rgba8unorm: normal.xy + rough.z + cavity_ao.w for layers 0..4
+});

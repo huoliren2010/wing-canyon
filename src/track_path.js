@@ -119,11 +119,16 @@ export function createTrack(runId = 'fjord') {
     { s: 2580, side: 1, uOffset: 72, zTop: 590, zBot: 4, radius: 25 }
   ];
   const arch = { s: 1920, zOffsetAboveFloor: 46, spanHalfU: 25, crownZThickness: 13, alongHalfS: 16 };
+  const mkStack = (s0, u0, r0, h0) => {
+    const x0 = spineX(s0), dx0 = spineDxDs(s0), inv0 = 1 / hypot(dx0, 1);
+    const rx0 = inv0, ry0 = -dx0 * inv0;
+    return [x0 + u0 * rx0, s0 + u0 * ry0, r0, h0];
+  };
   const seaStacks = [
-    [spineX(3320) - 74, 3320, 28, 92],
-    [spineX(3580) + 92, 3580, 35, 118],
-    [spineX(3860) - 115, 3860, 44, 134],
-    [spineX(4060) + 68, 4060, 22, 64]
+    mkStack(3320, -138, 24, 14),
+    mkStack(3580,  148, 28, 16),
+    mkStack(3840, -162, 32, 18),
+    mkStack(4040,  132, 22, 12)
   ];
 
   function spineAt(s) {

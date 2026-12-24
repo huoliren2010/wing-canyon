@@ -59,3 +59,12 @@
      - `src/shaders/common.wgsl`, `src/shaders/world.wgsl`, `src/shaders/pilot.wgsl`, `src/gpu/renderer.js`, `src/cull/see.js`
   11. **`feat/v2-optics-loader-main` (Claude Sonnet 5.5 on `wing-v2-cpu2`)**:
      - `src/shaders/fx.wgsl`, `src/shaders/post.wgsl`, `src/gpu/post_pipeline.js`, `src/sim/fx_emitter.js`, `src/loader/asset_loader.js`, `src/audio/sound.js`, `src/main.js`, `index.html`
+
+## 6. v3 Low-Sun True Photographic Parity Overhaul
+- **Parallel Branch Ownership**:
+  12. **`feat/v3-world-pilot-shaders` (Claude Opus 5.5 on `wing-v3-cpu1`)**:
+      - `src/shaders/common.wgsl`, `src/shaders/skin.wgsl`, `src/shaders/pilot.wgsl`, `src/shaders/world.wgsl`, `src/gpu/renderer.js`, `src/cull/see.js`
+  13. **`feat/v3-optics-camera-fx` (Claude Sonnet 5.5 on `wing-v3-cpu2`)**:
+      - `src/shaders/fx.wgsl`, `src/shaders/post.wgsl`, `src/gpu/post_pipeline.js`, `src/sim/fx_emitter.js`, `src/game/camera_director.js`, `tests/camera_director.test.mjs`, `src/loader/asset_loader.js`
+  14. **`feat/v3-photoreal-baker` (Claude Opus 5.5 / L4 CUDA on `hot-gpu`)**:
+      - `pipeline/bake_v3_photoreal.py`, `assets/**`
