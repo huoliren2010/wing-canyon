@@ -1,1 +1,1068 @@
-{"layoutVersion":"wingrenderer-v2","vertexStrideBytes":40,"totalBytes":2476928,"chunks":[{"file":"assets/v2/prototypes_0.bin","offset":0,"bytes":2476928}],"meshes":{"cliff_0":{"kind":0.0,"texLayer":0,"vertexOffsetBytes":0,"vertexCount":4491,"indexOffsetBytes":179640,"indexCount":24588,"bboxMin":[-24.4215,-2.5176,-2.5412],"bboxMax":[24.6099,6.8831,2.7166],"boundRadius":24.5994,"lods":[{"indexOffsetBytes":179640,"indexCount":24588,"maxDist":110.0},{"indexOffsetBytes":277992,"indexCount":6546,"maxDist":1500.0}]},"cliff_1":{"kind":0.0,"texLayer":1,"vertexOffsetBytes":304176,"vertexCount":4297,"indexOffsetBytes":476056,"indexCount":24015,"bboxMin":[-22.3795,-4.3524,-5.4181],"bboxMax":[22.0882,8.3869,5.4773],"boundRadius":22.6364,"lods":[{"indexOffsetBytes":476056,"indexCount":24015,"maxDist":110.0},{"indexOffsetBytes":572116,"indexCount":6216,"maxDist":1500.0}]},"cliff_2":{"kind":0.0,"texLayer":2,"vertexOffsetBytes":596980,"vertexCount":4849,"indexOffsetBytes":790940,"indexCount":25653,"bboxMin":[-24.9826,-6.3315,-2.8845],"bboxMax":[24.3261,11.1754,2.7253],"boundRadius":24.934,"lods":[{"indexOffsetBytes":790940,"indexCount":25653,"maxDist":110.0},{"indexOffsetBytes":893552,"indexCount":6780,"maxDist":1500.0}]},"cliff_3":{"kind":0.0,"texLayer":3,"vertexOffsetBytes":920672,"vertexCount":4251,"indexOffsetBytes":1090712,"indexCount":22212,"bboxMin":[-14.8427,-8.092,-8.9323],"bboxMax":[15.0432,11.1838,8.958],"boundRadius":18.2412,"lods":[{"indexOffsetBytes":1090712,"indexCount":22212,"maxDist":110.0},{"indexOffsetBytes":1179560,"indexCount":5868,"maxDist":1500.0}]},"cliff_4":{"kind":0.0,"texLayer":4,"vertexOffsetBytes":1203032,"vertexCount":3874,"indexOffsetBytes":1357992,"indexCount":21627,"bboxMin":[-13.198,-9.5916,-9.406],"bboxMax":[13.0201,13.0084,9.5327],"boundRadius":18.0703,"lods":[{"indexOffsetBytes":1357992,"indexCount":21627,"maxDist":110.0},{"indexOffsetBytes":1444500,"indexCount":5631,"maxDist":1500.0}]},"boulder_0":{"kind":1.0,"texLayer":0,"vertexOffsetBytes":1467024,"vertexCount":1028,"indexOffsetBytes":1508144,"indexCount":3912,"bboxMin":[-0.8128,-1.1869,-0.2354],"bboxMax":[0.8312,1.2082,1.0775],"boundRadius":1.3485,"lods":[{"indexOffsetBytes":1508144,"indexCount":3912,"maxDist":80.0},{"indexOffsetBytes":1523792,"indexCount":1056,"maxDist":900.0}]},"boulder_1":{"kind":1.0,"texLayer":1,"vertexOffsetBytes":1528016,"vertexCount":988,"indexOffsetBytes":1567536,"indexCount":4728,"bboxMin":[-1.7947,-1.2166,-0.0328],"bboxMax":[1.752,1.2298,0.1481],"boundRadius":2.1316,"lods":[{"indexOffsetBytes":1567536,"indexCount":4728,"maxDist":80.0},{"indexOffsetBytes":1586448,"indexCount":1227,"maxDist":900.0}]},"boulder_2":{"kind":1.0,"texLayer":2,"vertexOffsetBytes":1591356,"vertexCount":951,"indexOffsetBytes":1629396,"indexCount":3765,"bboxMin":[-1.5031,-0.7153,-0.1961],"bboxMax":[1.4915,0.7215,0.848],"boundRadius":1.6181,"lods":[{"indexOffsetBytes":1629396,"indexCount":3765,"maxDist":80.0},{"indexOffsetBytes":1644456,"indexCount":936,"maxDist":900.0}]},"boulder_3":{"kind":1.0,"texLayer":0,"vertexOffsetBytes":1648200,"vertexCount":732,"indexOffsetBytes":1677480,"indexCount":3582,"bboxMin":[-0.7645,-1.1546,-0.1715],"bboxMax":[0.7724,1.1459,0.8278],"boundRadius":1.333,"lods":[{"indexOffsetBytes":1677480,"indexCount":3582,"maxDist":80.0},{"indexOffsetBytes":1691808,"indexCount":939,"maxDist":900.0}]},"pine_0_bark":{"kind":20.0,"texLayer":5,"vertexOffsetBytes":1695564,"vertexCount":319,"indexOffsetBytes":1708324,"indexCount":1236,"bboxMin":[-1.7579,-2.2234,0.0],"bboxMax":[2.6363,1.871,11.89],"boundRadius":6.0934,"lods":[{"indexOffsetBytes":1708324,"indexCount":1236,"maxDist":80.0},{"indexOffsetBytes":1713268,"indexCount":420,"maxDist":900.0}]},"pine_0_leaf":{"kind":10.0,"texLayer":0,"vertexOffsetBytes":1714948,"vertexCount":1674,"indexOffsetBytes":1781908,"indexCount":2580,"bboxMin":[-7.9369,-8.9857,0.954],"bboxMax":[8.0007,8.2238,16.0105],"boundRadius":10.5292,"lods":[{"indexOffsetBytes":1781908,"indexCount":2580,"maxDist":80.0},{"indexOffsetBytes":1792228,"indexCount":768,"maxDist":900.0}]},"fir_0_bark":{"kind":20.0,"texLayer":5,"vertexOffsetBytes":1795300,"vertexCount":319,"indexOffsetBytes":1808060,"indexCount":1236,"bboxMin":[-2.1145,-1.5174,0.0],"bboxMax":[1.6496,1.9521,11.316],"boundRadius":5.7159,"lods":[{"indexOffsetBytes":1808060,"indexCount":1236,"maxDist":80.0},{"indexOffsetBytes":1813004,"indexCount":420,"maxDist":900.0}]},"fir_0_leaf":{"kind":10.0,"texLayer":1,"vertexOffsetBytes":1814684,"vertexCount":1590,"indexOffsetBytes":1878284,"indexCount":2460,"bboxMin":[-8.4866,-7.2162,-0.1661],"bboxMax":[7.5608,8.1857,15.2073],"boundRadius":10.813,"lods":[{"indexOffsetBytes":1878284,"indexCount":2460,"maxDist":80.0},{"indexOffsetBytes":1888124,"indexCount":720,"maxDist":900.0}]},"sapling_0_bark":{"kind":20.0,"texLayer":5,"vertexOffsetBytes":1891004,"vertexCount":333,"indexOffsetBytes":1904324,"indexCount":1272,"bboxMin":[-0.7568,-0.8613,0.0],"bboxMax":[1.131,0.8383,6.068],"boundRadius":3.0542,"lods":[{"indexOffsetBytes":1904324,"indexCount":1272,"maxDist":80.0},{"indexOffsetBytes":1909412,"indexCount":420,"maxDist":900.0}]},"sapling_0_leaf":{"kind":10.0,"texLayer":0,"vertexOffsetBytes":1911092,"vertexCount":1134,"indexOffsetBytes":1956452,"indexCount":1740,"bboxMin":[-4.5527,-3.9001,-0.2377],"bboxMax":[3.8542,3.6156,8.0417],"boundRadius":5.617,"lods":[{"indexOffsetBytes":1956452,"indexCount":1740,"maxDist":80.0},{"indexOffsetBytes":1963412,"indexCount":528,"maxDist":900.0}]},"shrub_0_leaf":{"kind":10.0,"texLayer":2,"vertexOffsetBytes":1965524,"vertexCount":5259,"indexOffsetBytes":2175884,"indexCount":5400,"bboxMin":[-6.9486,-0.5916,0.0],"bboxMax":[7.1517,0.5704,2.1883],"boundRadius":7.0666,"lods":[{"indexOffsetBytes":2175884,"indexCount":5400,"maxDist":80.0},{"indexOffsetBytes":2197484,"indexCount":1380,"maxDist":900.0}]},"shrub_1_leaf":{"kind":10.0,"texLayer":3,"vertexOffsetBytes":2203004,"vertexCount":3077,"indexOffsetBytes":2326084,"indexCount":4500,"bboxMin":[-0.8118,-0.6539,0.014],"bboxMax":[0.8073,0.6781,1.7925],"boundRadius":0.982,"lods":[{"indexOffsetBytes":2326084,"indexCount":4500,"maxDist":80.0},{"indexOffsetBytes":2344084,"indexCount":1140,"maxDist":900.0}]},"grass_0":{"kind":6.0,"texLayer":4,"vertexOffsetBytes":2348644,"vertexCount":160,"indexOffsetBytes":2355044,"indexCount":360,"bboxMin":[-0.5252,-0.4578,0.0],"bboxMax":[0.4994,0.5115,0.8904],"boundRadius":0.6827,"lods":[{"indexOffsetBytes":2355044,"indexCount":360,"maxDist":45.0},{"indexOffsetBytes":2356484,"indexCount":21,"maxDist":180.0}]},"grass_1":{"kind":6.0,"texLayer":4,"vertexOffsetBytes":2356568,"vertexCount":128,"indexOffsetBytes":2361688,"indexCount":288,"bboxMin":[-0.4175,-0.3773,0.0],"bboxMax":[0.2708,0.2868,0.6142],"boundRadius":0.487,"lods":[{"indexOffsetBytes":2361688,"indexCount":288,"maxDist":45.0},{"indexOffsetBytes":2362840,"indexCount":18,"maxDist":180.0}]},"launch_platform":{"kind":2.0,"texLayer":3,"vertexOffsetBytes":2362912,"vertexCount":1092,"indexOffsetBytes":2406592,"indexCount":2016,"bboxMin":[-3.2,-5.9,-5.3372],"bboxMax":[3.2,4.81,1.11],"boundRadius":6.6101,"lods":[{"indexOffsetBytes":2406592,"indexCount":2016,"maxDist":400.0},{"indexOffsetBytes":2414656,"indexCount":2016,"maxDist":1200.0}]},"windsock_pole":{"kind":2.5,"texLayer":4,"vertexOffsetBytes":2422720,"vertexCount":74,"indexOffsetBytes":2425680,"indexCount":144,"bboxMin":[-0.21,-0.21,-0.3],"bboxMax":[0.21,0.5,4.65],"boundRadius":2.4839,"lods":[{"indexOffsetBytes":2425680,"indexCount":144,"maxDist":400.0},{"indexOffsetBytes":2426256,"indexCount":144,"maxDist":1200.0}]},"windsock_cone":{"kind":9.3,"texLayer":0,"vertexOffsetBytes":2426832,"vertexCount":221,"indexOffsetBytes":2435672,"indexCount":1152,"bboxMin":[-0.28,0.0,-0.28],"bboxMax":[0.28,1.82,0.28],"boundRadius":0.9521,"lods":[{"indexOffsetBytes":2435672,"indexCount":1152,"maxDist":400.0},{"indexOffsetBytes":2440280,"indexCount":1152,"maxDist":1200.0}]},"road_guardrail":{"kind":2.5,"texLayer":4,"vertexOffsetBytes":2444888,"vertexCount":96,"indexOffsetBytes":2448728,"indexCount":144,"bboxMin":[-2.05,-0.06,-0.045],"bboxMax":[2.05,0.15,0.805],"boundRadius":2.0849,"lods":[{"indexOffsetBytes":2448728,"indexCount":144,"maxDist":400.0},{"indexOffsetBytes":2449304,"indexCount":144,"maxDist":1200.0}]},"chevron_sign":{"kind":3.0,"texLayer":1,"vertexOffsetBytes":2449880,"vertexCount":42,"indexOffsetBytes":2451560,"indexCount":84,"bboxMin":[-0.36,-0.04,-0.15],"bboxMax":[0.36,0.08,1.84],"boundRadius":1.0598,"lods":[{"indexOffsetBytes":2451560,"indexCount":84,"maxDist":400.0},{"indexOffsetBytes":2451896,"indexCount":84,"maxDist":1200.0}]},"nordic_boathouse":{"kind":3.0,"texLayer":2,"vertexOffsetBytes":2452232,"vertexCount":164,"indexOffsetBytes":2458792,"indexCount":372,"bboxMin":[-3.7,-5.0,-3.5],"bboxMax":[3.7,13.75,5.6],"boundRadius":10.4208,"lods":[{"indexOffsetBytes":2458792,"indexCount":372,"maxDist":400.0},{"indexOffsetBytes":2460280,"indexCount":372,"maxDist":1200.0}]},"cable_marker":{"kind":3.0,"texLayer":3,"vertexOffsetBytes":2461768,"vertexCount":187,"indexOffsetBytes":2469248,"indexCount":960,"bboxMin":[-0.48,-0.48,-0.48],"bboxMax":[0.48,0.48,0.48],"boundRadius":0.48,"lods":[{"indexOffsetBytes":2469248,"indexCount":960,"maxDist":400.0},{"indexOffsetBytes":2473088,"indexCount":960,"maxDist":1200.0}]}}}
+{
+  "layoutVersion": "wingrenderer-v2",
+  "vertexStrideBytes": 40,
+  "totalBytes": 5072504,
+  "chunks": [
+    {
+      "file": "assets/v2/prototypes_0.bin",
+      "offset": 0,
+      "bytes": 5072504
+    }
+  ],
+  "meshes": {
+    "cliff_0": {
+      "kind": 0.0,
+      "texLayer": 0,
+      "vertexOffsetBytes": 0,
+      "vertexCount": 7878,
+      "indexOffsetBytes": 315120,
+      "indexCount": 38520,
+      "bboxMin": [
+        -24.1664,
+        -2.8498,
+        -2.7101
+      ],
+      "bboxMax": [
+        24.148,
+        5.6881,
+        2.7092
+      ],
+      "boundRadius": 24.6807,
+      "lods": [
+        {
+          "indexOffsetBytes": 315120,
+          "indexCount": 38520,
+          "maxDist": 135.0
+        },
+        {
+          "indexOffsetBytes": 469200,
+          "indexCount": 9576,
+          "maxDist": 1800.0
+        }
+      ]
+    },
+    "cliff_1": {
+      "kind": 0.0,
+      "texLayer": 1,
+      "vertexOffsetBytes": 507504,
+      "vertexCount": 8414,
+      "indexOffsetBytes": 844064,
+      "indexCount": 42783,
+      "bboxMin": [
+        -22.3875,
+        -4.6422,
+        -5.4577
+      ],
+      "bboxMax": [
+        22.2846,
+        7.3216,
+        5.5035
+      ],
+      "boundRadius": 23.7639,
+      "lods": [
+        {
+          "indexOffsetBytes": 844064,
+          "indexCount": 42783,
+          "maxDist": 135.0
+        },
+        {
+          "indexOffsetBytes": 1015196,
+          "indexCount": 10518,
+          "maxDist": 1800.0
+        }
+      ]
+    },
+    "cliff_2": {
+      "kind": 0.0,
+      "texLayer": 2,
+      "vertexOffsetBytes": 1057268,
+      "vertexCount": 8818,
+      "indexOffsetBytes": 1409988,
+      "indexCount": 44997,
+      "bboxMin": [
+        -24.1362,
+        -6.3877,
+        -3.02
+      ],
+      "bboxMax": [
+        23.8293,
+        9.5274,
+        2.9336
+      ],
+      "boundRadius": 25.4432,
+      "lods": [
+        {
+          "indexOffsetBytes": 1409988,
+          "indexCount": 44997,
+          "maxDist": 135.0
+        },
+        {
+          "indexOffsetBytes": 1589976,
+          "indexCount": 10629,
+          "maxDist": 1800.0
+        }
+      ]
+    },
+    "cliff_3": {
+      "kind": 0.0,
+      "texLayer": 3,
+      "vertexOffsetBytes": 1632492,
+      "vertexCount": 7525,
+      "indexOffsetBytes": 1933492,
+      "indexCount": 35487,
+      "bboxMin": [
+        -14.8077,
+        -7.8852,
+        -8.8567
+      ],
+      "bboxMax": [
+        14.7391,
+        10.1294,
+        8.9581
+      ],
+      "boundRadius": 19.4609,
+      "lods": [
+        {
+          "indexOffsetBytes": 1933492,
+          "indexCount": 35487,
+          "maxDist": 135.0
+        },
+        {
+          "indexOffsetBytes": 2075440,
+          "indexCount": 8691,
+          "maxDist": 1800.0
+        }
+      ]
+    },
+    "cliff_4": {
+      "kind": 0.0,
+      "texLayer": 4,
+      "vertexOffsetBytes": 2110204,
+      "vertexCount": 7741,
+      "indexOffsetBytes": 2419844,
+      "indexCount": 34611,
+      "bboxMin": [
+        -12.013,
+        -9.1283,
+        -11.0263
+      ],
+      "bboxMax": [
+        11.9964,
+        11.7139,
+        11.0074
+      ],
+      "boundRadius": 19.3412,
+      "lods": [
+        {
+          "indexOffsetBytes": 2419844,
+          "indexCount": 34611,
+          "maxDist": 135.0
+        },
+        {
+          "indexOffsetBytes": 2558288,
+          "indexCount": 8895,
+          "maxDist": 1800.0
+        }
+      ]
+    },
+    "cliff_5": {
+      "kind": 0.0,
+      "texLayer": 0,
+      "vertexOffsetBytes": 2593868,
+      "vertexCount": 7141,
+      "indexOffsetBytes": 2879508,
+      "indexCount": 32463,
+      "bboxMin": [
+        -13.1986,
+        -9.7871,
+        -9.5092
+      ],
+      "bboxMax": [
+        13.0201,
+        12.4775,
+        9.5491
+      ],
+      "boundRadius": 19.6619,
+      "lods": [
+        {
+          "indexOffsetBytes": 2879508,
+          "indexCount": 32463,
+          "maxDist": 135.0
+        },
+        {
+          "indexOffsetBytes": 3009360,
+          "indexCount": 7842,
+          "maxDist": 1800.0
+        }
+      ]
+    },
+    "boulder_0": {
+      "kind": 1.0,
+      "texLayer": 0,
+      "vertexOffsetBytes": 3040728,
+      "vertexCount": 1950,
+      "indexOffsetBytes": 3118728,
+      "indexCount": 5601,
+      "bboxMin": [
+        -0.7552,
+        -1.082,
+        -0.2161
+      ],
+      "bboxMax": [
+        0.7628,
+        1.0874,
+        0.9696
+      ],
+      "boundRadius": 1.4506,
+      "lods": [
+        {
+          "indexOffsetBytes": 3118728,
+          "indexCount": 5601,
+          "maxDist": 90.0
+        },
+        {
+          "indexOffsetBytes": 3141132,
+          "indexCount": 1413,
+          "maxDist": 950.0
+        }
+      ]
+    },
+    "boulder_1": {
+      "kind": 1.0,
+      "texLayer": 1,
+      "vertexOffsetBytes": 3146784,
+      "vertexCount": 1814,
+      "indexOffsetBytes": 3219344,
+      "indexCount": 6315,
+      "bboxMin": [
+        -1.7346,
+        -1.1976,
+        -0.028
+      ],
+      "bboxMax": [
+        1.7281,
+        1.2006,
+        0.1409
+      ],
+      "boundRadius": 2.1077,
+      "lods": [
+        {
+          "indexOffsetBytes": 3219344,
+          "indexCount": 6315,
+          "maxDist": 90.0
+        },
+        {
+          "indexOffsetBytes": 3244604,
+          "indexCount": 1602,
+          "maxDist": 950.0
+        }
+      ]
+    },
+    "boulder_2": {
+      "kind": 1.0,
+      "texLayer": 2,
+      "vertexOffsetBytes": 3251012,
+      "vertexCount": 1791,
+      "indexOffsetBytes": 3322652,
+      "indexCount": 5295,
+      "bboxMin": [
+        -1.1362,
+        -1.2234,
+        -0.0205
+      ],
+      "bboxMax": [
+        1.1227,
+        1.2216,
+        0.1066
+      ],
+      "boundRadius": 1.6656,
+      "lods": [
+        {
+          "indexOffsetBytes": 3322652,
+          "indexCount": 5295,
+          "maxDist": 90.0
+        },
+        {
+          "indexOffsetBytes": 3343832,
+          "indexCount": 1356,
+          "maxDist": 950.0
+        }
+      ]
+    },
+    "boulder_3": {
+      "kind": 1.0,
+      "texLayer": 0,
+      "vertexOffsetBytes": 3349256,
+      "vertexCount": 1693,
+      "indexOffsetBytes": 3416976,
+      "indexCount": 5079,
+      "bboxMin": [
+        -1.2775,
+        -0.6295,
+        -0.1666
+      ],
+      "bboxMax": [
+        1.2924,
+        0.6142,
+        0.716
+      ],
+      "boundRadius": 1.4942,
+      "lods": [
+        {
+          "indexOffsetBytes": 3416976,
+          "indexCount": 5079,
+          "maxDist": 90.0
+        },
+        {
+          "indexOffsetBytes": 3437292,
+          "indexCount": 1314,
+          "maxDist": 950.0
+        }
+      ]
+    },
+    "pine_0_bark": {
+      "kind": 20.0,
+      "texLayer": 5,
+      "vertexOffsetBytes": 3442548,
+      "vertexCount": 1228,
+      "indexOffsetBytes": 3491668,
+      "indexCount": 4182,
+      "bboxMin": [
+        -4.2873,
+        -3.7471,
+        -0.43
+      ],
+      "bboxMax": [
+        5.4622,
+        5.1986,
+        16.1789
+      ],
+      "boundRadius": 10.6176,
+      "lods": [
+        {
+          "indexOffsetBytes": 3491668,
+          "indexCount": 4182,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 3508396,
+          "indexCount": 705,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "pine_0_leaf": {
+      "kind": 10.0,
+      "texLayer": 0,
+      "vertexOffsetBytes": 3511216,
+      "vertexCount": 1737,
+      "indexOffsetBytes": 3580696,
+      "indexCount": 4224,
+      "bboxMin": [
+        -8.0155,
+        -6.6724,
+        3.5164
+      ],
+      "bboxMax": [
+        9.8646,
+        9.1243,
+        16.592
+      ],
+      "boundRadius": 13.6033,
+      "lods": [
+        {
+          "indexOffsetBytes": 3580696,
+          "indexCount": 4224,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 3597592,
+          "indexCount": 588,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "pine_1_bark": {
+      "kind": 20.0,
+      "texLayer": 5,
+      "vertexOffsetBytes": 3599944,
+      "vertexCount": 1236,
+      "indexOffsetBytes": 3649384,
+      "indexCount": 4257,
+      "bboxMin": [
+        -6.4324,
+        -6.0286,
+        -0.3897
+      ],
+      "bboxMax": [
+        4.7156,
+        4.5899,
+        18.8704
+      ],
+      "boundRadius": 12.3287,
+      "lods": [
+        {
+          "indexOffsetBytes": 3649384,
+          "indexCount": 4257,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 3666412,
+          "indexCount": 669,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "pine_1_leaf": {
+      "kind": 10.0,
+      "texLayer": 0,
+      "vertexOffsetBytes": 3669088,
+      "vertexCount": 1884,
+      "indexOffsetBytes": 3744448,
+      "indexCount": 4584,
+      "bboxMin": [
+        -9.8337,
+        -10.8653,
+        4.9378
+      ],
+      "bboxMax": [
+        8.3946,
+        9.1454,
+        19.3313
+      ],
+      "boundRadius": 15.3287,
+      "lods": [
+        {
+          "indexOffsetBytes": 3744448,
+          "indexCount": 4584,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 3762784,
+          "indexCount": 636,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "pine_2_bark": {
+      "kind": 20.0,
+      "texLayer": 5,
+      "vertexOffsetBytes": 3765328,
+      "vertexCount": 1165,
+      "indexOffsetBytes": 3811928,
+      "indexCount": 4017,
+      "bboxMin": [
+        -3.3395,
+        -5.5135,
+        -0.381
+      ],
+      "bboxMax": [
+        6.1855,
+        3.2633,
+        14.0082
+      ],
+      "boundRadius": 9.68,
+      "lods": [
+        {
+          "indexOffsetBytes": 3811928,
+          "indexCount": 4017,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 3827996,
+          "indexCount": 633,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "pine_2_leaf": {
+      "kind": 10.0,
+      "texLayer": 2,
+      "vertexOffsetBytes": 3830528,
+      "vertexCount": 1647,
+      "indexOffsetBytes": 3896408,
+      "indexCount": 4008,
+      "bboxMin": [
+        -5.9311,
+        -9.4273,
+        2.737
+      ],
+      "bboxMax": [
+        11.5417,
+        6.7137,
+        14.4637
+      ],
+      "boundRadius": 13.2603,
+      "lods": [
+        {
+          "indexOffsetBytes": 3896408,
+          "indexCount": 4008,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 3912440,
+          "indexCount": 552,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "fir_0_bark": {
+      "kind": 20.0,
+      "texLayer": 5,
+      "vertexOffsetBytes": 3914648,
+      "vertexCount": 1641,
+      "indexOffsetBytes": 3980288,
+      "indexCount": 5592,
+      "bboxMin": [
+        -4.4173,
+        -2.8335,
+        -0.3672
+      ],
+      "bboxMax": [
+        3.115,
+        4.0377,
+        16.2129
+      ],
+      "boundRadius": 9.732,
+      "lods": [
+        {
+          "indexOffsetBytes": 3980288,
+          "indexCount": 5592,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 4002656,
+          "indexCount": 885,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "fir_0_leaf": {
+      "kind": 10.0,
+      "texLayer": 1,
+      "vertexOffsetBytes": 4006196,
+      "vertexCount": 2277,
+      "indexOffsetBytes": 4097276,
+      "indexCount": 5520,
+      "bboxMin": [
+        -7.4852,
+        -5.1002,
+        -1.7086
+      ],
+      "bboxMax": [
+        5.7695,
+        7.2371,
+        16.6086
+      ],
+      "boundRadius": 12.8784,
+      "lods": [
+        {
+          "indexOffsetBytes": 4097276,
+          "indexCount": 5520,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 4119356,
+          "indexCount": 804,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "fir_1_bark": {
+      "kind": 20.0,
+      "texLayer": 5,
+      "vertexOffsetBytes": 4122572,
+      "vertexCount": 1747,
+      "indexOffsetBytes": 4192452,
+      "indexCount": 5967,
+      "bboxMin": [
+        -4.9885,
+        -5.5498,
+        -0.3892
+      ],
+      "bboxMax": [
+        3.7027,
+        4.3843,
+        19.5264
+      ],
+      "boundRadius": 11.9463,
+      "lods": [
+        {
+          "indexOffsetBytes": 4192452,
+          "indexCount": 5967,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 4216320,
+          "indexCount": 921,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "fir_1_leaf": {
+      "kind": 10.0,
+      "texLayer": 1,
+      "vertexOffsetBytes": 4220004,
+      "vertexCount": 2526,
+      "indexOffsetBytes": 4321044,
+      "indexCount": 6144,
+      "bboxMin": [
+        -8.9407,
+        -10.1499,
+        -1.6687
+      ],
+      "bboxMax": [
+        6.6666,
+        7.961,
+        19.8566
+      ],
+      "boundRadius": 16.0852,
+      "lods": [
+        {
+          "indexOffsetBytes": 4321044,
+          "indexCount": 6144,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 4345620,
+          "indexCount": 864,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "sapling_0_bark": {
+      "kind": 20.0,
+      "texLayer": 5,
+      "vertexOffsetBytes": 4349076,
+      "vertexCount": 863,
+      "indexOffsetBytes": 4383596,
+      "indexCount": 3042,
+      "bboxMin": [
+        -1.8398,
+        -2.3048,
+        -0.3883
+      ],
+      "bboxMax": [
+        3.4864,
+        2.5621,
+        10.9093
+      ],
+      "boundRadius": 6.7024,
+      "lods": [
+        {
+          "indexOffsetBytes": 4383596,
+          "indexCount": 3042,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 4395764,
+          "indexCount": 453,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "sapling_0_leaf": {
+      "kind": 10.0,
+      "texLayer": 2,
+      "vertexOffsetBytes": 4397576,
+      "vertexCount": 1179,
+      "indexOffsetBytes": 4444736,
+      "indexCount": 2856,
+      "bboxMin": [
+        -3.5409,
+        -4.4378,
+        0.8068
+      ],
+      "bboxMax": [
+        5.6735,
+        4.9935,
+        11.6269
+      ],
+      "boundRadius": 8.5284,
+      "lods": [
+        {
+          "indexOffsetBytes": 4444736,
+          "indexCount": 2856,
+          "maxDist": 95.0
+        },
+        {
+          "indexOffsetBytes": 4456160,
+          "indexCount": 408,
+          "maxDist": 1100.0
+        }
+      ]
+    },
+    "shrub_0_leaf": {
+      "kind": 10.0,
+      "texLayer": 3,
+      "vertexOffsetBytes": 4457792,
+      "vertexCount": 5562,
+      "indexOffsetBytes": 4680272,
+      "indexCount": 5700,
+      "bboxMin": [
+        -5.9783,
+        -0.5041,
+        0.0349
+      ],
+      "bboxMax": [
+        5.9498,
+        0.5055,
+        1.8424
+      ],
+      "boundRadius": 6.0533,
+      "lods": [
+        {
+          "indexOffsetBytes": 4680272,
+          "indexCount": 5700,
+          "maxDist": 80.0
+        },
+        {
+          "indexOffsetBytes": 4703072,
+          "indexCount": 1440,
+          "maxDist": 900.0
+        }
+      ]
+    },
+    "shrub_1_leaf": {
+      "kind": 10.0,
+      "texLayer": 4,
+      "vertexOffsetBytes": 4708832,
+      "vertexCount": 3043,
+      "indexOffsetBytes": 4830552,
+      "indexCount": 4500,
+      "bboxMin": [
+        -0.654,
+        -0.5407,
+        0.0
+      ],
+      "bboxMax": [
+        0.6474,
+        0.5391,
+        1.4159
+      ],
+      "boundRadius": 1.1028,
+      "lods": [
+        {
+          "indexOffsetBytes": 4830552,
+          "indexCount": 4500,
+          "maxDist": 80.0
+        },
+        {
+          "indexOffsetBytes": 4848552,
+          "indexCount": 1140,
+          "maxDist": 900.0
+        }
+      ]
+    },
+    "shrub_2_leaf": {
+      "kind": 10.0,
+      "texLayer": 2,
+      "vertexOffsetBytes": 4853112,
+      "vertexCount": 609,
+      "indexOffsetBytes": 4877472,
+      "indexCount": 1464,
+      "bboxMin": [
+        -4.3433,
+        -2.3181,
+        -0.8903
+      ],
+      "bboxMax": [
+        4.2484,
+        4.3678,
+        2.9926
+      ],
+      "boundRadius": 5.7792,
+      "lods": [
+        {
+          "indexOffsetBytes": 4877472,
+          "indexCount": 1464,
+          "maxDist": 80.0
+        },
+        {
+          "indexOffsetBytes": 4883328,
+          "indexCount": 216,
+          "maxDist": 900.0
+        }
+      ]
+    },
+    "grass_0": {
+      "kind": 6.0,
+      "texLayer": 4,
+      "vertexOffsetBytes": 4884192,
+      "vertexCount": 192,
+      "indexOffsetBytes": 4891872,
+      "indexCount": 432,
+      "bboxMin": [
+        -0.7753,
+        -0.6685,
+        0.0
+      ],
+      "bboxMax": [
+        0.5596,
+        0.6818,
+        0.7183
+      ],
+      "boundRadius": 1.015,
+      "lods": [
+        {
+          "indexOffsetBytes": 4891872,
+          "indexCount": 432,
+          "maxDist": 48.0
+        },
+        {
+          "indexOffsetBytes": 4893600,
+          "indexCount": 24,
+          "maxDist": 200.0
+        }
+      ]
+    },
+    "grass_1": {
+      "kind": 6.0,
+      "texLayer": 4,
+      "vertexOffsetBytes": 4893696,
+      "vertexCount": 144,
+      "indexOffsetBytes": 4899456,
+      "indexCount": 324,
+      "bboxMin": [
+        -0.4304,
+        -0.6712,
+        0.0
+      ],
+      "bboxMax": [
+        0.4465,
+        0.5172,
+        0.5481
+      ],
+      "boundRadius": 0.7877,
+      "lods": [
+        {
+          "indexOffsetBytes": 4899456,
+          "indexCount": 324,
+          "maxDist": 48.0
+        },
+        {
+          "indexOffsetBytes": 4900752,
+          "indexCount": 18,
+          "maxDist": 200.0
+        }
+      ]
+    },
+    "launch_platform": {
+      "kind": 2.0,
+      "texLayer": 3,
+      "vertexOffsetBytes": 4900824,
+      "vertexCount": 2164,
+      "indexOffsetBytes": 4987384,
+      "indexCount": 3864,
+      "bboxMin": [
+        -3.3705,
+        -6.1,
+        -5.9458
+      ],
+      "bboxMax": [
+        3.3545,
+        5.1903,
+        1.154
+      ],
+      "boundRadius": 7.4683,
+      "lods": [
+        {
+          "indexOffsetBytes": 4987384,
+          "indexCount": 3864,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5002840,
+          "indexCount": 3864,
+          "maxDist": 1400.0
+        }
+      ]
+    },
+    "windsock_pole": {
+      "kind": 2.5,
+      "texLayer": 4,
+      "vertexOffsetBytes": 5018296,
+      "vertexCount": 74,
+      "indexOffsetBytes": 5021256,
+      "indexCount": 144,
+      "bboxMin": [
+        -0.21,
+        -0.21,
+        -0.3
+      ],
+      "bboxMax": [
+        0.21,
+        0.5,
+        4.65
+      ],
+      "boundRadius": 2.5091,
+      "lods": [
+        {
+          "indexOffsetBytes": 5021256,
+          "indexCount": 144,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5021832,
+          "indexCount": 144,
+          "maxDist": 1400.0
+        }
+      ]
+    },
+    "windsock_cone": {
+      "kind": 9.3,
+      "texLayer": 0,
+      "vertexOffsetBytes": 5022408,
+      "vertexCount": 221,
+      "indexOffsetBytes": 5031248,
+      "indexCount": 1152,
+      "bboxMin": [
+        -0.28,
+        0.0,
+        -0.28
+      ],
+      "bboxMax": [
+        0.28,
+        1.82,
+        0.28
+      ],
+      "boundRadius": 0.9924,
+      "lods": [
+        {
+          "indexOffsetBytes": 5031248,
+          "indexCount": 1152,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5035856,
+          "indexCount": 1152,
+          "maxDist": 1400.0
+        }
+      ]
+    },
+    "road_guardrail": {
+      "kind": 2.5,
+      "texLayer": 4,
+      "vertexOffsetBytes": 5040464,
+      "vertexCount": 96,
+      "indexOffsetBytes": 5044304,
+      "indexCount": 144,
+      "bboxMin": [
+        -2.05,
+        -0.06,
+        -0.045
+      ],
+      "bboxMax": [
+        2.05,
+        0.15,
+        0.805
+      ],
+      "boundRadius": 2.0962,
+      "lods": [
+        {
+          "indexOffsetBytes": 5044304,
+          "indexCount": 144,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5044880,
+          "indexCount": 144,
+          "maxDist": 1400.0
+        }
+      ]
+    },
+    "chevron_sign": {
+      "kind": 3.0,
+      "texLayer": 1,
+      "vertexOffsetBytes": 5045456,
+      "vertexCount": 42,
+      "indexOffsetBytes": 5047136,
+      "indexCount": 84,
+      "bboxMin": [
+        -0.36,
+        -0.04,
+        -0.15
+      ],
+      "bboxMax": [
+        0.36,
+        0.08,
+        1.84
+      ],
+      "boundRadius": 1.0598,
+      "lods": [
+        {
+          "indexOffsetBytes": 5047136,
+          "indexCount": 84,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5047472,
+          "indexCount": 84,
+          "maxDist": 1400.0
+        }
+      ]
+    },
+    "nordic_boathouse": {
+      "kind": 3.0,
+      "texLayer": 2,
+      "vertexOffsetBytes": 5047808,
+      "vertexCount": 164,
+      "indexOffsetBytes": 5054368,
+      "indexCount": 372,
+      "bboxMin": [
+        -3.7,
+        -5.0,
+        -3.5
+      ],
+      "bboxMax": [
+        3.7,
+        13.75,
+        5.6
+      ],
+      "boundRadius": 11.0582,
+      "lods": [
+        {
+          "indexOffsetBytes": 5054368,
+          "indexCount": 372,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5055856,
+          "indexCount": 372,
+          "maxDist": 1400.0
+        }
+      ]
+    },
+    "cable_marker": {
+      "kind": 3.0,
+      "texLayer": 3,
+      "vertexOffsetBytes": 5057344,
+      "vertexCount": 187,
+      "indexOffsetBytes": 5064824,
+      "indexCount": 960,
+      "bboxMin": [
+        -0.48,
+        -0.48,
+        -0.48
+      ],
+      "bboxMax": [
+        0.48,
+        0.48,
+        0.48
+      ],
+      "boundRadius": 0.8314,
+      "lods": [
+        {
+          "indexOffsetBytes": 5064824,
+          "indexCount": 960,
+          "maxDist": 450.0
+        },
+        {
+          "indexOffsetBytes": 5068664,
+          "indexCount": 960,
+          "maxDist": 1400.0
+        }
+      ]
+    }
+  }
+}
