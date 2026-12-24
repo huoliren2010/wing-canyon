@@ -621,4 +621,163 @@ export class AssetLoader {
     };
     return this.createImageBitmapImpl(blob, bitmapOptions);
   }
+
+  /**
+   * Stream and concatenate a chunked binary resource into a single ArrayBuffer.
+   * Accepts either an array of relative chunk paths or `{ chunks, totalBytes? }`.
+   */
+  async loadChunkedBinary(chunksMeta, options = {}) {
+    const chunkList = Array.isArray(chunksMeta)
+      ? chunksMeta
+      : (Array.isArray(chunksMeta?.chunks) ? chunksMeta.chunks : (chunksMeta?.bin ? [chunksMeta.bin] : []));
+    if (!chunkList.length) {
+      throw new TypeError('AssetLoader.loadChunkedBinary: expected non-empty chunk list');
+    }
+    const declaredTotal = !Array.isArray(chunksMeta) && Number.isFinite(chunksMeta?.totalBytes) ? chunksMeta.totalBytes : 0;
+    const onProgress = options.onProgress ?? this.onProgress;
+    const phaseLabel = options.phaseLabel ?? 'chunks';
+
+    let totalLoaded = 0;
+    let estTotal = declaredTotal;
+    const parts = [];
+    for (let i = 0; i < chunkList.length; i++) {
+      const rel = chunkList[i];
+      let chunkLoaded = 0;
+      const chunkBytes = await this.fetchBytes(rel, {
+        ...options,
+        phaseLabel: `${phaseLabel}[${i + 1}/${chunkList.length}]`,
+        onProgress: onProgress
+          ? (loaded, total, label) => {
+              const delta = loaded - chunkLoaded;
+              chunkLoaded = loaded;
+              totalLoaded += delta;
+              if (!declaredTotal && total > 0 && loaded === delta) estTotal += total;
+              onProgress(totalLoaded, Math.max(estTotal, totalLoaded), label);
+            }
+          : null
+      });
+      parts.push(chunkBytes);
+    }
+
+    const byteLength = parts.reduce((sum, p) => sum + p.byteLength, 0);
+    if (declaredTotal > 0 && byteLength < declaredTotal) {
+      throw new RangeError(
+        `AssetLoader.loadChunkedBinary: truncated binary (${byteLength} bytes < declared ${declaredTotal} bytes)`
+      );
+    }
+    if (parts.length === 1) {
+      const p = parts[0];
+      return p.byteOffset === 0 && p.byteLength === p.buffer.byteLength
+        ? p.buffer
+        : p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength);
+    }
+    const merged = new Uint8Array(byteLength);
+    let offset = 0;
+    for (const p of parts) {
+      merged.set(p, offset);
+      offset += p.byteLength;
+    }
+    return merged.buffer;
+  }
+
+  /**
+   * Load an array of texture paths as ImageBitmaps with colorSpaceConversion:'none' & premultiplyAlpha:'none'.
+   */
+  async loadImageBitmapArray(paths, options = {}) {
+    if (!Array.isArray(paths) || paths.length === 0) return [];
+    const label = options.phaseLabel ?? 'texArr';
+    return Promise.all(
+      paths.map((rel, i) => this.loadImageBitmap(rel, {
+        ...options,
+        phaseLabel: `${label}[${i + 1}/${paths.length}]`
+      }))
+    );
+  }
+
+  /**
+   * Stream a `wingrenderer-v2` 6-layer photogrammetry world pack when `manifest.v2` is present.
+   * Shared prototypes + PBR texture arrays are cached on the loader across `switchRun` calls.
+   */
+  async loadV2WorldPack(manifest, runId = 'fjord', options = {}) {
+    const v2 = manifest?.v2;
+    if (!v2 || typeof v2 !== 'object') return null;
+
+    const cfg = RUN_CONFIGS[runId] || RUN_CONFIGS.fjord;
+    const protoCache = options.prototypesCache ?? (this._v2ProtoCache ??= { data: null });
+    const texCache = options.texturesCache ?? (this._v2TexCache ??= { data: null });
+    const fileSize = (rel) => manifest?.files?.[rel]?.bytes ?? 0;
+
+    // 1. Prototypes (json + chunked bin) — cached across runs
+    const loadPrototypes = async () => {
+      if (protoCache.data) return protoCache.data;
+      const protoMeta = v2.prototypes || {};
+      const jsonPath = protoMeta.json ?? cfg.prototypesJson;
+      const chunks = Array.isArray(protoMeta.chunks) && protoMeta.chunks.length
+        ? protoMeta.chunks
+        : (protoMeta.bin ? [protoMeta.bin] : []);
+      if (!jsonPath || !chunks.length) {
+        throw new Error('AssetLoader.loadV2WorldPack: manifest.v2.prototypes missing json/chunks');
+      }
+      const totalBytes = protoMeta.totalBytes ?? chunks.reduce((acc, c) => acc + fileSize(c), 0);
+      const [json, bin] = await Promise.all([
+        this.fetchJson(jsonPath, { ...options, phaseLabel: 'v2:prototypes:meta' }),
+        this.loadChunkedBinary({ chunks, totalBytes }, { ...options, phaseLabel: 'v2:prototypes' })
+      ]);
+      protoCache.data = { json, bin };
+      return protoCache.data;
+    };
+
+    // 2. Shared 6-layer photogrammetry PBR texture arrays — cached across runs
+    const loadSharedTextures = async () => {
+      if (texCache.data) return texCache.data;
+      const t = v2.textures || {};
+      const [cliffAlb, cliffNrm, propAlb, propNrm, foliageAlb, foliageNrm] = await Promise.all([
+        this.loadImageBitmapArray(t.cliffAlbArr || [], { ...options, phaseLabel: 'v2:cliffAlb' }),
+        this.loadImageBitmapArray(t.cliffNrmArr || [], { ...options, phaseLabel: 'v2:cliffNrm' }),
+        this.loadImageBitmapArray(t.propAlbArr || [], { ...options, phaseLabel: 'v2:propAlb' }),
+        this.loadImageBitmapArray(t.propNrmArr || [], { ...options, phaseLabel: 'v2:propNrm' }),
+        this.loadImageBitmapArray(t.foliageAlbArr || [], { ...options, phaseLabel: 'v2:foliageAlb' }),
+        this.loadImageBitmapArray(t.foliageNrmArr || [], { ...options, phaseLabel: 'v2:foliageNrm' })
+      ]);
+      texCache.data = { cliffAlb, cliffNrm, propAlb, propNrm, foliageAlb, foliageNrm };
+      return texCache.data;
+    };
+
+    // 3. Per-run instances (json + bin/chunks) and prefiltered HDRI atlas
+    const loadRunInstances = async () => {
+      const instMeta = v2.instances?.[runId] || { json: cfg.instancesJson, bin: cfg.instancesBin };
+      const jsonPath = instMeta.json ?? cfg.instancesJson;
+      const chunks = Array.isArray(instMeta.chunks) && instMeta.chunks.length
+        ? instMeta.chunks
+        : [instMeta.bin ?? cfg.instancesBin];
+      const totalBytes = instMeta.totalBytes ?? chunks.reduce((acc, c) => acc + fileSize(c), 0);
+      const [json, bin] = await Promise.all([
+        this.fetchJson(jsonPath, { ...options, phaseLabel: `v2:${runId}:instances:meta` }),
+        this.loadChunkedBinary({ chunks, totalBytes }, { ...options, phaseLabel: `v2:${runId}:instances` })
+      ]);
+      return { json, bin };
+    };
+
+    const envPath = v2.textures?.envPrefiltered?.[runId] ?? cfg.envTex;
+    const [prototypes, sharedTex, instances, envTex] = await Promise.all([
+      loadPrototypes(),
+      loadSharedTextures(),
+      loadRunInstances(),
+      envPath
+        ? this.loadImageBitmap(envPath, { ...options, phaseLabel: `v2:${runId}:env` })
+        : Promise.resolve(null)
+    ]);
+
+    return {
+      prototypes,
+      instances,
+      envTex,
+      cliffAlb: sharedTex.cliffAlb,
+      cliffNrm: sharedTex.cliffNrm,
+      propAlb: sharedTex.propAlb,
+      propNrm: sharedTex.propNrm,
+      foliageAlb: sharedTex.foliageAlb,
+      foliageNrm: sharedTex.foliageNrm
+    };
+  }
 }

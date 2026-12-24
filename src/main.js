@@ -1,14 +1,7 @@
-// Wing Canyon (风峡翼装) — src/main.js   [owner: feat/baker-audio-ui]
-// Orchestrator: byte-accurate asset streaming (relative to document.baseURI, GitHub Pages subpath safe),
-// WingRenderer + PostPipeline + FxEmitter + FlightSim + WingSound + ProximityScorer / GhostRecorder /
-// RunProgress + HudTelemetry + ClipRecorder, optional CinemaDirector / FlightControls, F9 Director mode.
-//
-// Asset contract: assets/*.json carry layoutVersion "wingrenderer-v1" (pipeline/bake_all_gpu.py
-// align_assets_for_renderer) and are handed to WingRenderer exactly as renderer.js consumes them:
-//   world  -> { bin: ArrayBuffer, json }            (normalizeWorld, 14-float WIn vertices)
-//   pilot  -> { rest, skinMap, cageMap, psd, indices, adjOff, adj, bindJoints, cageCount, cageNodes, anchor }
-//   probes -> { probes: [{ p, c[18] }] }           (ProbeField list mode)
-//   sky    -> RGBM ImageBitmap + skyRGBMRange 16    (wcSkyDecode)
+// Wing Canyon (风峡翼装) — src/main.js   [owner: feat/v2-optics-loader-main]
+// Orchestrator: byte-accurate chunked v1/v2 asset streaming (AssetLoader, GitHub Pages subpath safe),
+// WingRenderer + PostPipeline + FxEmitter + FlightSim + CinemaDirector + FlightControls + WingSound +
+// ProximityScorer / GhostRecorder / RunProgress + HudTelemetry + ClipRecorder + L4 offscreen QA hooks.
 import { createTrack, RUN_CONFIGS } from './track_path.js';
 import { FlightSim } from './sim/flight_world.js';
 import { WingRenderer } from './gpu/renderer.js';
@@ -16,147 +9,241 @@ import { PostPipeline } from './gpu/post_pipeline.js';
 import { FxEmitter } from './sim/fx_emitter.js';
 import { WingSound } from './audio/sound.js';
 import { ProximityScorer, GhostRecorder, RunProgress } from './game/proximity_ghost.js';
+import { CinemaDirector } from './game/camera_director.js';
+import { FlightControls } from './ui/controls_input.js';
 import { HudTelemetry } from './ui/hud_telemetry.js';
 import { ClipRecorder } from './ui/clip_recorder.js';
+import { AssetLoader } from './loader/asset_loader.js';
+import { V2_LAYOUT_VERSION } from './contracts.js';
 
-const LAYOUT = 'wingrenderer-v1';
+const LAYOUT_V1 = 'wingrenderer-v1';
 const BASE = new URL('./', document.baseURI);
 const url = (rel) => new URL(String(rel).replace(/^\.?\/+/, ''), BASE).href;
 const $ = (id) => document.getElementById(id);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const params = new URLSearchParams(location.search);
-const TYPED = { float32: Float32Array, uint32: Uint32Array, uint16: Uint16Array, uint8: Uint8Array, int16: Int16Array };
 const EMPTY_FX = Object.freeze({ particleData: new Float32Array(0), count: 0, lensDrops: new Float32Array(32), lensWetness: 0 });
+const DEG = Math.PI / 180;
 
-// ------------------------------------------------------------------ loading
-class ByteLoader {
-  constructor(onProgress = null) { this.total = 0; this.loaded = 0; this.on = onProgress; this.phase = ''; }
-  expect(bytes) { this.total += bytes || 0; this.on?.(this); }
-  async fetch(rel, phase = rel) {
-    const res = await fetch(url(rel));
-    if (!res.ok) throw new Error(`${rel}: HTTP ${res.status}`);
-    this.phase = phase;
-    if (!res.body || typeof res.body.getReader !== 'function') {
-      const buf = await res.arrayBuffer();
-      this.loaded += buf.byteLength; this.on?.(this);
-      return buf;
-    }
+// ------------------------------------------------------------------ progress-tracked AssetLoader
+function createProgressFetch(tracker, onUpdate) {
+  return async (input, init) => {
+    const res = await fetch(input, init);
+    if (!res.ok || !res.body || typeof res.body.getReader !== 'function') return res;
     const reader = res.body.getReader();
-    const chunks = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value); got += value.byteLength; this.loaded += value.byteLength;
-      this.on?.(this);
-    }
-    const out = new Uint8Array(got);
-    let o = 0;
-    for (const c of chunks) { out.set(c, o); o += c.byteLength; }
-    return out.buffer;
-  }
-}
-const decodeJson = (buf) => JSON.parse(new TextDecoder().decode(buf));
-const bitmapOf = (buf, rel) => createImageBitmap(new Blob([buf], { type: rel.endsWith('.png') ? 'image/png' : 'image/jpeg' }),
-  { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-const sizeOf = (man, rel) => man.files?.[rel]?.bytes ?? 0;
-const runFiles = (man, id) => [man.worlds[id].json, man.worlds[id].bin, man.worlds[id].probes, man.textures.sky[id]];
-
-function checkLayout(name, json, extra = true) {
-  if (json?.layoutVersion !== LAYOUT || !extra) {
-    console.warn(`[WingCanyon] ${name} is not ${LAYOUT}; re-run pipeline/bake_all_gpu.py --align-only`);
-    return false;
-  }
-  return true;
-}
-
-async function loadRun(loader, man, id) {
-  const [rel] = [runFiles(man, id)];
-  const [wj, wb, pj, sky] = await Promise.all(rel.map((r) => loader.fetch(r, `${RUN_CONFIGS[id]?.title ?? id}`)));
-  const worldJson = decodeJson(wj);
-  const probes = decodeJson(pj);
-  checkLayout(`world_${id}.json`, worldJson, worldJson.vertexStrideFloats === 14 && worldJson.vertexLayout?.[6] === 'matId');
-  checkLayout(`probes_${id}.json`, probes, Array.isArray(probes.probes));
-  return { runId: id, world: { bin: wb, json: worldJson }, probes, sky: await bitmapOf(sky, rel[3]), skyRGBMRange: man.textures.skyRGBMRange ?? 16 };
-}
-
-async function loadPilot(loader, man) {
-  const [mj, mb] = await Promise.all([loader.fetch(man.pilot.json, 'Pilot'), loader.fetch(man.pilot.bin, 'Pilot')]);
-  const meta = decodeJson(mj);
-  const sec = (name) => {
-    const d = meta.buffers[name];
-    const T = TYPED[d.dtype];
-    return new T(mb, d.byteOffset, d.byteLength / T.BYTES_PER_ELEMENT);
-  };
-  const N = meta.vertexCount;
-  const mesh = {
-    rest: sec('rest'), skinMap: sec('skinMap'), cageMap: sec('cageMap'), psd: sec('psd'),
-    indices: sec('indices'), adjOff: sec('adjOff'), adj: sec('adj'),
-    bindJoints: meta.bindJoints, cageCount: meta.cageCount, cageNodes: meta.cageNodes, anchor: meta.anchor,
-  };
-  checkLayout('pilot.json', meta, mesh.rest.length === N * 4 && mesh.skinMap.length === N * 8 && mesh.cageMap.length === N * 8 && mesh.psd.length === N * 16);
-  return { meta, mesh };
-}
-
-async function loadTextures(loader, man) {
-  const tx = man.textures;
-  const one = async (rel) => bitmapOf(await loader.fetch(rel, 'Textures'), rel);
-  const [alb, nrm, bn] = await Promise.all([Promise.all(tx.groundAlbArr.map(one)), Promise.all(tx.groundNrmArr.map(one)), one(tx.blueNoise)]);
-  return { groundAlbArr: alb, groundNrmArr: nrm, blueNoise: bn };
-}
-
-async function optionalExport(path, name) {
-  try { const m = await import(path); return m[name] ?? m.default ?? null; } catch (_) { return null; }
-}
-
-// ------------------------------------------------------------------ built-in input (when FlightControls is absent)
-class BuiltinControls {
-  constructor(target, win = window) {
-    this.keys = new Set(); this.actions = []; this.bullet = false; this.camMode = 0;
-    this.drag = null; this.px = 0; this.py = 0; this.prevPad = [];
-    win.addEventListener('keydown', (e) => {
-      const c = e.code;
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab', 'F9'].includes(c)) e.preventDefault();
-      this.keys.add(c);
-      if (e.repeat) return;
-      if (c === 'Digit1' || c === 'Digit2' || c === 'Digit3') this.setCamMode(Number(c.slice(5)) - 1);
-      else if (c === 'KeyC') this.setCamMode((this.camMode + 1) % 3);
-      else if (c === 'Tab') { this.bullet = !this.bullet; this.actions.push({ type: 'bulletTime', value: this.bullet }); }
-      else if (c === 'KeyR') this.actions.push({ type: 'record', value: true });
-      else if (c === 'KeyM') this.actions.push({ type: 'mute', value: true });
-      else if (c === 'Enter') this.actions.push({ type: 'restart', value: true });
-      else if (c === 'F9') this.actions.push({ type: 'freeze', value: true });
+    const stream = new ReadableStream({
+      async pull(controller) {
+        const { done, value } = await reader.read();
+        if (done) { controller.close(); return; }
+        tracker.loaded += value.byteLength;
+        onUpdate?.(tracker);
+        controller.enqueue(value);
+      },
+      cancel(reason) { return reader.cancel(reason); },
     });
-    win.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    win.addEventListener('blur', () => this.keys.clear());
-    target.addEventListener('pointerdown', (e) => { this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
-    win.addEventListener('pointermove', (e) => { if (this.drag && e.pointerId === this.drag.id) { this.px = clamp((e.clientX - this.drag.x) / 140, -1, 1); this.py = clamp((e.clientY - this.drag.y) / 140, -1, 1); } });
-    win.addEventListener('pointerup', () => { this.drag = null; this.px = this.py = 0; });
-  }
-  setCamMode(m, notify = true) { this.camMode = clamp(m | 0, 0, 2); if (notify) this.actions.push({ type: 'camera', value: this.camMode }); return this.camMode; }
-  consumeActions() { const a = this.actions; this.actions = []; return a; }
-  sample() {
-    const k = (...c) => (c.some((x) => this.keys.has(x)) ? 1 : 0);
-    let pitch = k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp') + this.py;
-    let roll = k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + this.px;
-    let tuck = k('ShiftLeft', 'ShiftRight'), flare = k('Space');
-    const pads = typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : [];
-    for (const gp of pads || []) {
-      if (!gp) continue;
-      const dz = (v) => (Math.abs(v) < 0.12 ? 0 : v);
-      roll += dz(gp.axes[0] || 0); pitch += dz(gp.axes[1] || 0);
-      tuck = Math.max(tuck, gp.buttons[6]?.value || 0); flare = Math.max(flare, gp.buttons[7]?.value || 0);
-      const pressed = gp.buttons.map((b) => b.pressed);
-      const edge = (i) => pressed[i] && !this.prevPad[i];
-      if (edge(3)) this.setCamMode((this.camMode + 1) % 3);
-      if (edge(2)) { this.bullet = !this.bullet; this.actions.push({ type: 'bulletTime', value: this.bullet }); }
-      if (edge(9)) this.actions.push({ type: 'restart', value: true });
-      this.prevPad = pressed;
-      break;
+    return new Response(stream, { status: res.status, statusText: res.statusText, headers: res.headers });
+  };
+}
+
+const sizeOf = (man, rel) => man?.files?.[rel]?.bytes ?? 0;
+const v1RunFiles = (man, id) => [man.worlds[id].json, man.worlds[id].bin, man.worlds[id].probes, man.textures.sky[id]];
+const hasV2 = (man) => Boolean(man && (man.layoutVersion === V2_LAYOUT_VERSION || (man.v2 && typeof man.v2 === 'object')));
+
+function v2FilesForRun(man, id, includeShared = true) {
+  const v2 = man?.v2;
+  if (!v2) return [];
+  const files = [];
+  if (includeShared) {
+    const p = v2.prototypes || {};
+    if (p.json) files.push(p.json);
+    if (Array.isArray(p.chunks)) files.push(...p.chunks);
+    else if (p.bin) files.push(p.bin);
+    const t = v2.textures || {};
+    for (const k of ['cliffAlbArr', 'cliffNrmArr', 'propAlbArr', 'propNrmArr', 'foliageAlbArr', 'foliageNrmArr']) {
+      if (Array.isArray(t[k])) files.push(...t[k]);
     }
-    pitch = clamp(pitch, -1, 1); roll = clamp(roll, -1, 1);
-    const active = Math.abs(pitch) > 1e-4 || Math.abs(roll) > 1e-4 || tuck > 0 || flare > 0;
-    return { pitch, roll, tuck: clamp(tuck, 0, 1), flare: clamp(flare, 0, 1), active, timeScale: this.bullet ? 0.28 : 1 };
+  }
+  const inst = v2.instances?.[id] || {};
+  if (inst.json) files.push(inst.json);
+  if (Array.isArray(inst.chunks)) files.push(...inst.chunks);
+  else if (inst.bin) files.push(inst.bin);
+  const env = v2.textures?.envPrefiltered?.[id];
+  if (env) files.push(env);
+  return files;
+}
+
+async function loadV1Run(assetLoader, man, id) {
+  const wInfo = man.worlds[id];
+  const [world, probes, sky] = await Promise.all([
+    assetLoader.loadWorld(id, { worldJson: wInfo.json, worldBin: wInfo.bin }),
+    assetLoader.loadProbes(id, { probesJson: wInfo.probes }),
+    assetLoader.loadImageBitmap(man.textures.sky[id], { phaseLabel: `sky:${id}` }),
+  ]);
+  return {
+    runId: id,
+    world: { bin: world.bin, json: world.json },
+    probes,
+    sky,
+    skyRGBMRange: man.textures.skyRGBMRange ?? 16,
+  };
+}
+
+async function loadV1Textures(assetLoader, man) {
+  const tx = man.textures;
+  const [groundAlbArr, groundNrmArr, blueNoise] = await Promise.all([
+    assetLoader.loadImageBitmapArray(tx.groundAlbArr, { phaseLabel: 'tex:groundAlb' }),
+    assetLoader.loadImageBitmapArray(tx.groundNrmArr, { phaseLabel: 'tex:groundNrm' }),
+    assetLoader.loadImageBitmap(tx.blueNoise, { phaseLabel: 'tex:blueNoise' }),
+  ]);
+  return { groundAlbArr, groundNrmArr, blueNoise };
+}
+
+// ------------------------------------------------------------------ camera framing helpers
+function vNorm3(v, fb = [0, 1, 0]) {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return l > 1e-6 ? [v[0] / l, v[1] / l, v[2] / l] : [fb[0], fb[1], fb[2]];
+}
+function vCross3(a, b) {
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+/**
+ * Tighten Action Chase framing (mode === 0) to real follow-cam proportions:
+ * ~3.1-3.45m behind, ~0.85m above, slight right-shoulder offset, ~53.5-55.5 deg vertical FOV.
+ */
+function tightenChaseCamera(baseCam, view) {
+  if (!baseCam || (baseCam.mode ?? view?.camera?.mode ?? 0) !== 0) return baseCam;
+  const p = view?.pos;
+  const v = view?.vel;
+  if (!p || !v) return baseCam;
+  const airspeed = view?.airspeed ?? Math.hypot(v[0], v[1], v[2]);
+  const dir = airspeed > 3 ? vNorm3(v, baseCam.fwd) : vNorm3(baseCam.fwd, [0, 1, 0]);
+  const sky = [0, 0, 1];
+  const rightRaw = vCross3(dir, sky);
+  const rightH = vNorm3(rightRaw, [1, 0, 0]);
+  const dist = 3.15 + 0.30 * clamp((airspeed - 40) / 45, 0, 1); // 3.15..3.45m behind
+  const height = 0.86;
+  const shoulder = 0.24;
+  const pos = [
+    p[0] - dir[0] * dist + rightH[0] * shoulder,
+    p[1] - dir[1] * dist + rightH[1] * shoulder,
+    p[2] - dir[2] * dist + height,
+  ];
+  const look = [p[0] + dir[0] * 3.8, p[1] + dir[1] * 3.8, p[2] + dir[2] * 3.8 - 0.08];
+  const fwd = vNorm3([look[0] - pos[0], look[1] - pos[1], look[2] - pos[2]], dir);
+  const pm = view?.pilotMat;
+  const upHint = pm && pm.length >= 11 ? vNorm3([sky[0] + pm[8] * 0.16, sky[1] + pm[9] * 0.16, sky[2] + pm[10] * 0.16], sky) : sky;
+  const right = vNorm3(vCross3(fwd, upHint), rightH);
+  const up = vNorm3(vCross3(right, fwd), sky);
+  // 53.5 deg .. 55.6 deg vertical FOV
+  const fovYRad = (53.5 + 2.1 * clamp((airspeed - 38) / 46, 0, 1)) * DEG;
+  return {
+    ...baseCam,
+    pos,
+    prevPos: baseCam.prevPos ?? pos,
+    fwd,
+    right,
+    up,
+    fovYRad,
+  };
+}
+
+// ------------------------------------------------------------------ offscreen WebGPU swapchain (?off=1)
+function installOffscreenSwapchain(canvas) {
+  const realGetContext = canvas.getContext.bind(canvas);
+  const state = {
+    enabled: true,
+    device: null,
+    format: null,
+    tex: null,
+    w: 0,
+    h: 0,
+    ensureTex() {
+      const w = Math.max(1, canvas.width | 0);
+      const h = Math.max(1, canvas.height | 0);
+      if (this.tex && this.w === w && this.h === h) return this.tex;
+      this.tex?.destroy?.();
+      this.w = w;
+      this.h = h;
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING;
+      this.tex = this.device.createTexture({ label: 'wc.offscreenSwap', size: [w, h], format: this.format, usage });
+      return this.tex;
+    },
+    destroy() {
+      this.tex?.destroy?.();
+      this.tex = null;
+    },
+  };
+
+  canvas.getContext = (type, attrs) => {
+    if (type !== 'webgpu') return realGetContext(type, attrs);
+    let realCtx = null;
+    try { realCtx = realGetContext('webgpu', attrs); } catch (_) { realCtx = null; }
+    return {
+      canvas,
+      configure(cfg) {
+        state.device = cfg.device;
+        state.format = cfg.format || navigator.gpu.getPreferredCanvasFormat();
+        state.ensureTex();
+        try { realCtx?.configure?.(cfg); } catch (_) { /* headless without window surface */ }
+      },
+      unconfigure() {
+        state.destroy();
+        try { realCtx?.unconfigure?.(); } catch (_) {}
+      },
+      getCurrentTexture() {
+        return state.ensureTex();
+      },
+    };
+  };
+  return state;
+}
+
+async function captureOffscreenDataUrl(offState, mime = 'image/jpeg', quality = 0.92) {
+  const dev = offState?.device;
+  const tex = offState?.tex;
+  if (!dev || !tex) throw new Error('Offscreen swapchain texture not initialized');
+  const w = offState.w;
+  const h = offState.h;
+  const unpaddedRow = w * 4;
+  const bytesPerRow = Math.ceil(unpaddedRow / 256) * 256;
+  const readBuf = dev.createBuffer({
+    label: 'wc.readback',
+    size: bytesPerRow * h,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const enc = dev.createCommandEncoder({ label: 'wc.copySwap' });
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: readBuf, bytesPerRow, rowsPerImage: h }, { width: w, height: h, depthOrArrayLayers: 1 });
+    dev.queue.submit([enc.finish()]);
+    await readBuf.mapAsync(GPUMapMode.READ);
+    const mapped = new Uint8Array(readBuf.getMappedRange());
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    const swapRB = String(offState.format || '').startsWith('bgra');
+    for (let y = 0; y < h; y++) {
+      const srcOff = y * bytesPerRow;
+      const dstOff = y * unpaddedRow;
+      if (!swapRB) {
+        rgba.set(mapped.subarray(srcOff, srcOff + unpaddedRow), dstOff);
+        for (let x = 3; x < unpaddedRow; x += 4) rgba[dstOff + x] = 255;
+      } else {
+        for (let x = 0; x < unpaddedRow; x += 4) {
+          rgba[dstOff + x] = mapped[srcOff + x + 2];
+          rgba[dstOff + x + 1] = mapped[srcOff + x + 1];
+          rgba[dstOff + x + 2] = mapped[srcOff + x];
+          rgba[dstOff + x + 3] = 255;
+        }
+      }
+    }
+    readBuf.unmap();
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx2d = out.getContext('2d');
+    ctx2d.putImageData(new ImageData(rgba, w, h), 0, 0);
+    return out.toDataURL(mime, quality);
+  } finally {
+    readBuf.destroy();
   }
 }
 
@@ -193,11 +280,11 @@ class OrbitCam {
 
 // ------------------------------------------------------------------ boot
 const ui = { load: $('wc-load'), bar: document.querySelector('#wc-bar i'), phase: $('wc-phase'), bytes: $('wc-bytes'), start: $('wc-start'), err: $('wc-err') };
-function showProgress(l) {
-  const frac = l.total > 0 ? clamp(l.loaded / l.total, 0, 1) : 0;
+function showProgress(t) {
+  const frac = t.total > 0 ? clamp(t.loaded / t.total, 0, 1) : 0;
   ui.bar.style.width = `${(frac * 100).toFixed(2)}%`;
-  ui.phase.textContent = l.phase ? `Loading ${l.phase}` : 'Preparing';
-  ui.bytes.textContent = `${(l.loaded / 1048576).toFixed(1)} / ${(l.total / 1048576).toFixed(1)} MB`;
+  ui.phase.textContent = t.phase ? `Loading ${t.phase}` : 'Preparing';
+  ui.bytes.textContent = `${(t.loaded / 1048576).toFixed(1)} / ${(t.total / 1048576).toFixed(1)} MB`;
 }
 function showError(msg, err) {
   console.error('[WingCanyon]', msg, err || '');
@@ -207,7 +294,8 @@ function showError(msg, err) {
 }
 function resizeCanvas(canvas) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  let w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  let w = Math.max(1, Math.round((canvas.clientWidth || window.innerWidth) * dpr));
+  let h = Math.max(1, Math.round((canvas.clientHeight || window.innerHeight) * dpr));
   const maxPx = 2560 * 1440;
   if (w * h > maxPx) { const k = Math.sqrt(maxPx / (w * h)); w = Math.round(w * k); h = Math.round(h * k); }
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -220,83 +308,144 @@ async function boot() {
     showError('WebGPU is required. Use a recent Chrome, Edge or Safari Technology Preview with WebGPU enabled.');
     return;
   }
+
+  const offscreenMode = params.get('off') === '1';
+  const offState = offscreenMode ? installOffscreenSwapchain(canvas) : null;
+  const pausedParam = params.get('paused') === '1';
+  const autoStart = params.has('autostart') && params.get('autostart') !== '0';
+  const targetSRaw = params.get('s');
+  const targetS = targetSRaw !== null && targetSRaw !== '' ? Number(targetSRaw) : NaN;
+  const camParam = params.get('cam');
+  const initialCamMode = camParam !== null && camParam !== '' ? clamp(Number(camParam) | 0, 0, 2) : 0;
+
   let man;
   try {
     const r = await fetch(url('assets/manifest.json'));
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     man = await r.json();
   } catch (e) { showError('Could not load assets/manifest.json', e); return; }
-  if (man.layoutVersion !== LAYOUT) console.warn(`[WingCanyon] manifest layout ${man.layoutVersion} != ${LAYOUT}`);
+
+  const isV2 = hasV2(man);
+  if (!isV2 && man.layoutVersion !== LAYOUT_V1) {
+    console.warn(`[WingCanyon] manifest layout ${man.layoutVersion} != ${LAYOUT_V1}`);
+  }
 
   const progress = new RunProgress();
-  let runId = progress.selectedRun && progress.isUnlocked(progress.selectedRun) ? progress.selectedRun : 'fjord';
+  const reqRun = params.get('run');
+  let runId = reqRun && RUN_CONFIGS[reqRun]
+    ? reqRun
+    : (progress.selectedRun && progress.isUnlocked(progress.selectedRun) ? progress.selectedRun : 'fjord');
   const seed = Number(params.get('seed')) || 1337;
-  const loader = new ByteLoader(showProgress);
+
+  const tracker = { total: 0, loaded: 0, phase: 'manifest' };
   const tx = man.textures;
-  [man.pilot.json, man.pilot.bin, ...tx.groundAlbArr, ...tx.groundNrmArr, tx.blueNoise, ...runFiles(man, runId)].forEach((f) => loader.expect(sizeOf(man, f)));
+  const expected = [
+    man.pilot.json, man.pilot.bin,
+    ...tx.groundAlbArr, ...tx.groundNrmArr, tx.blueNoise,
+    ...v1RunFiles(man, runId),
+    ...(isV2 ? v2FilesForRun(man, runId, true) : []),
+  ];
+  for (const rel of expected) tracker.total += sizeOf(man, rel);
+  showProgress(tracker);
 
-  const [FlightControls, CinemaDirector] = await Promise.all([
-    optionalExport('./ui/controls_input.js', 'FlightControls'),
-    optionalExport('./game/camera_director.js', 'CinemaDirector'),
-  ]);
+  const assetLoader = new AssetLoader({
+    baseUri: BASE.href,
+    fetchImpl: createProgressFetch(tracker, showProgress),
+    onProgress: (_l, _t, label) => { if (label) tracker.phase = label; },
+  });
 
-  let pilot, textures, firstRun;
+  let pilot, textures, firstRun, firstV2;
   try {
-    [pilot, textures, firstRun] = await Promise.all([loadPilot(loader, man), loadTextures(loader, man), loadRun(loader, man, runId)]);
+    [pilot, textures, firstRun, firstV2] = await Promise.all([
+      assetLoader.loadPilot({ pilotJson: man.pilot.json, pilotBin: man.pilot.bin }),
+      loadV1Textures(assetLoader, man),
+      loadV1Run(assetLoader, man, runId),
+      isV2 ? assetLoader.loadV2WorldPack(man, runId) : Promise.resolve(null),
+    ]);
   } catch (e) { showError('Asset download failed', e); return; }
-  const runCache = { [runId]: firstRun };
+
+  const runCache = { [runId]: firstV2 ? { ...firstRun, v2: firstV2 } : firstRun };
   ui.phase.textContent = 'Compiling WebGPU pipelines';
 
   const rendererAssets = {
     textures: { ...textures, sky: firstRun.sky },
     skyRGBMRange: firstRun.skyRGBMRange,
     pilot: pilot.mesh,
-    run: { runId, world: firstRun.world, probes: firstRun.probes },
+    run: runCache[runId],
+    ...(firstV2 ? { v2: firstV2 } : {}),
   };
+
   let renderer = new WingRenderer();
   let post = new PostPipeline();
   try {
     await renderer.init(canvas, rendererAssets, post);
   } catch (e) {
     console.warn('[WingCanyon] PostPipeline init failed, presenting with the built-in ACES blit', e);
-    try { renderer = new WingRenderer(); post = null; await renderer.init(canvas, rendererAssets, null); } catch (e2) { showError('WebGPU renderer failed to start', e2); return; }
+    try {
+      renderer = new WingRenderer();
+      post = null;
+      await renderer.init(canvas, rendererAssets, null);
+    } catch (e2) { showError('WebGPU renderer failed to start', e2); return; }
   }
 
   // ---------------------------------------------------------------- game state
   const fx = new FxEmitter(1400);
-  const cinema = CinemaDirector ? new CinemaDirector() : null;
+  const cinema = new CinemaDirector();
   let track, sim, scorer, ghostRec, ghost, view, finishedHandled = false, crashShown = false, seenBonus = 0;
   const sound = new WingSound({ baseUrl: url('assets/audio/') });
   const clip = new ClipRecorder(canvas, { audioStream: () => sound.stream(), fps: 60 });
   const orbit = new OrbitCam(canvas);
   let director = false, debugMode = 0, exposureLock = 1, slowMo = false, drs = 1, switching = false;
+  let showGhost = true;
+  let frozenPaused = pausedParam;
+  let renderedFrames = 0;
+  let lastCam = null;
 
   const runsForHud = () => ['fjord', 'storm'].map((id) => ({ id, title: RUN_CONFIGS[id].title, subtitle: RUN_CONFIGS[id].subtitle, unlocked: progress.isUnlocked(id) }));
   const hud = new HudTelemetry($('wc-hud-root') || document.body, {
     onRunSelect: (id) => switchRun(id),
-    onCamera: (m) => { if (!director) { controls.setCamMode?.(m, false); sim.setCamMode(m); } },
+    onCamera: (m) => { if (!director) { controls.setCamMode?.(m, false); sim.setCamMode(m); cinema.reset(); } },
     onDebugMode: (m) => setDebugMode(m),
     onCopyCapsule: () => copyCapsule(),
     onDirector: () => toggleDirector(),
   });
 
-  function setupRun(id) {
+  function fastForwardToS(sGoal) {
+    if (!Number.isFinite(sGoal) || sGoal <= (track.startS ?? 16)) return;
+    const maxTicks = 30000;
+    const stepDt = 1 / 240;
+    let ticks = 0;
+    while (ticks < maxTicks && view.s < sGoal && !view.finished && !view.crashed) {
+      view = sim.step(stepDt, {});
+      ticks++;
+    }
+    fx.reset();
+    for (let i = 0; i < 16; i++) fx.step(0.025, view, track);
+    cinema.reset();
+    const baseCam = tightenChaseCamera(view.camera, view);
+    lastCam = cinema.enhanceCamera(baseCam, view, track, 0);
+  }
+
+  function setupRun(id, camMode = initialCamMode, sJump = NaN) {
     runId = id;
     track = createTrack(id);
     sim = new FlightSim(track, pilot.meta, seed);
+    sim.setCamMode(camMode);
     scorer = new ProximityScorer(track);
     ghostRec = new GhostRecorder();
     ghost = progress.ghost(track);
     fx.reset();
-    cinema?.reset();
+    cinema.reset();
     sound.setTrack?.(track);
     finishedHandled = false; crashShown = false; seenBonus = 0;
     view = sim.view();
+    if (Number.isFinite(sJump)) fastForwardToS(sJump);
+    else lastCam = cinema.enhanceCamera(tightenChaseCamera(view.camera, view), view, track, 0);
     hud.setRuns(runsForHud(), id);
   }
-  setupRun(runId);
+  setupRun(runId, initialCamMode, targetS);
 
-  const controls = FlightControls ? new FlightControls({ target: canvas, window }) : new BuiltinControls(canvas, window);
+  const controls = new FlightControls({ target: canvas, window, initialCamMode });
 
   async function switchRun(id) {
     if (id === runId || switching || !RUN_CONFIGS[id]) return;
@@ -304,9 +453,27 @@ async function boot() {
     switching = true;
     hud.toast(RUN_CONFIGS[id].title, 'Loading run');
     try {
-      runCache[id] ??= await loadRun(new ByteLoader(), man, id);
+      if (!runCache[id]) {
+        const swTracker = { total: 0, loaded: 0, phase: id };
+        for (const rel of [...v1RunFiles(man, id), ...(isV2 ? v2FilesForRun(man, id, false) : [])]) swTracker.total += sizeOf(man, rel);
+        const swLoader = new AssetLoader({
+          baseUri: BASE.href,
+          fetchImpl: createProgressFetch(swTracker, null),
+        });
+        // Reuse cached v2 prototypes & shared texture arrays via assetLoader caches
+        const [v1Data, v2Data] = await Promise.all([
+          loadV1Run(swLoader, man, id),
+          isV2
+            ? swLoader.loadV2WorldPack(man, id, {
+                prototypesCache: assetLoader._v2ProtoCache,
+                texturesCache: assetLoader._v2TexCache,
+              })
+            : Promise.resolve(null),
+        ]);
+        runCache[id] = v2Data ? { ...v1Data, v2: v2Data } : v1Data;
+      }
       renderer.setRunAssets(runCache[id]);
-      setupRun(id);
+      setupRun(id, sim.mode, NaN);
       const u = new URL(location.href); u.searchParams.set('run', id); history.replaceState(null, '', u);
       hud.toast(RUN_CONFIGS[id].title, RUN_CONFIGS[id].subtitle || '');
     } catch (e) { console.error(e); hud.toast('Run failed to load', e.message); }
@@ -314,10 +481,12 @@ async function boot() {
   }
 
   function restart() {
+    frozenPaused = false;
     view = sim.reset({ camMode: sim.mode });
-    scorer.reset(); ghostRec.reset(); fx.reset(); cinema?.reset();
+    scorer.reset(); ghostRec.reset(); fx.reset(); cinema.reset();
     ghost = progress.ghost(track);
     finishedHandled = false; crashShown = false; seenBonus = 0;
+    lastCam = cinema.enhanceCamera(tightenChaseCamera(view.camera, view), view, track, 0);
   }
 
   function setDebugMode(m) {
@@ -327,7 +496,7 @@ async function boot() {
 
   function toggleDirector() {
     director = !director;
-    if (director) orbit.enter(view.camera, view.pos);
+    if (director) orbit.enter(lastCam || view.camera, view.pos);
     else { orbit.active = false; if (debugMode !== 0) setDebugMode(0); }
     hud.setDirector(director, { timings: renderer.getPassTimings?.() ?? {}, debugMode, drs });
     hud.toast(director ? 'Director Telemetry' : 'Flight resumed', director ? 'physics frozen · F9 to resume' : '', 1400);
@@ -336,7 +505,7 @@ async function boot() {
   function buildCapsule() {
     const v = view;
     return {
-      kind: 'wing-canyon-repro-capsule', version: 1, createdAt: new Date().toISOString(),
+      kind: 'wing-canyon-repro-capsule', version: isV2 ? 2 : 1, createdAt: new Date().toISOString(),
       url: location.href, userAgent: navigator.userAgent,
       gpu: renderer.device?.adapterInfo ? { vendor: renderer.device.adapterInfo.vendor, architecture: renderer.device.adapterInfo.architecture, description: renderer.device.adapterInfo.description } : null,
       assets: { layoutVersion: man.layoutVersion, totalBytes: man.totalBytes, pilotSha256: man.files?.[man.pilot.bin]?.sha256, worldSha256: man.files?.[man.worlds[runId].bin]?.sha256 },
@@ -369,7 +538,15 @@ async function boot() {
   }
 
   window.addEventListener('keydown', (e) => {
-    if (director && /^Digit[0-6]$/.test(e.code)) setDebugMode(Number(e.code.slice(5)));
+    if (director && /^Digit[0-6]$/.test(e.code)) { setDebugMode(Number(e.code.slice(5))); return; }
+    if (e.repeat) return;
+    if (e.code === 'KeyV') {
+      const on = clip.toggle(runId);
+      hud.toast(on ? 'Recording clip' : 'Clip saved', on ? 'V/R to stop' : clip.extension.toUpperCase(), 1400);
+    } else if (e.code === 'KeyG') {
+      showGhost = !showGhost;
+      hud.toast(showGhost ? 'Ghost visible' : 'Ghost hidden', 'G to toggle', 900);
+    }
   });
   window.addEventListener('resize', () => resizeCanvas(canvas));
   document.addEventListener('visibilitychange', () => { lastT = performance.now(); });
@@ -406,8 +583,8 @@ async function boot() {
 
     const input = controls.sample(realDt);
     for (const a of controls.consumeActions()) {
-      if (a.type === 'camera') { if (director) controls.setCamMode?.(sim.mode, false); else sim.setCamMode(a.value); }
-      else if (a.type === 'record') { const on = clip.toggle(runId); hud.toast(on ? 'Recording clip' : 'Clip saved', on ? 'R to stop' : clip.extension.toUpperCase(), 1400); }
+      if (a.type === 'camera') { if (director) controls.setCamMode?.(sim.mode, false); else { sim.setCamMode(a.value); cinema.reset(); } }
+      else if (a.type === 'record') { const on = clip.toggle(runId); hud.toast(on ? 'Recording clip' : 'Clip saved', on ? 'V/R to stop' : clip.extension.toUpperCase(), 1400); }
       else if (a.type === 'mute') sound.toggleMute?.();
       else if (a.type === 'restart') restart();
       else if (a.type === 'freeze') toggleDirector();
@@ -415,21 +592,28 @@ async function boot() {
     }
     const timeScale = Number.isFinite(input.timeScale) ? input.timeScale : 1;
     slowMo = timeScale < 0.999;
-    const simDt = director || document.hidden ? 0 : realDt * timeScale;
+    const simDt = director || frozenPaused || document.hidden ? 0 : realDt * timeScale;
     if (simDt > 0) view = sim.step(simDt, input);
     gameplay(simDt);
 
     let cam = view.camera;
-    if (director) cam = orbit.camera(view.pos);
-    else if (cinema) { try { cam = cinema.enhanceCamera(cam, view, track, simDt || realDt); } catch (e) { console.warn('[WingCanyon] CinemaDirector disabled', e); } }
+    if (director) {
+      cam = orbit.camera(view.pos);
+    } else if (frozenPaused && lastCam) {
+      cam = lastCam;
+    } else {
+      const baseCam = tightenChaseCamera(cam, view);
+      cam = cinema.enhanceCamera(baseCam, view, track, frozenPaused ? 0 : (simDt || realDt));
+      lastCam = cam;
+    }
 
     if (simDt > 0) fx.step(simDt, view, track);
-    const shutter = debugMode === 5 ? 0 : slowMo ? 0.3 : 0.5;
-    const fxPack = debugMode === 6 ? EMPTY_FX : fx.pack(cam.pos, cam.vel, shutter);
+    const shutter = frozenPaused || debugMode === 5 ? 0 : slowMo ? 0.3 : 0.5;
+    const fxPack = debugMode === 6 ? EMPTY_FX : fx.pack(cam.pos, frozenPaused ? [0, 0, 0] : cam.vel, shutter);
     const R = view.rival;
     const simState = {
-      time: view.t, dt: Math.max(simDt, 1e-4),
-      camera: { pos: cam.pos, fwd: cam.fwd, up: cam.up, fovY: cam.fovYRad ?? cam.fovY ?? 1.05 },
+      time: view.t, dt: frozenPaused ? 0 : Math.max(simDt, 1e-4),
+      camera: { pos: cam.pos, fwd: cam.fwd, up: cam.up, fovY: cam.fovYRad ?? cam.fovY ?? 0.95 },
       pilot: {
         pos: view.pos, mat: view.pilotMat, vel: view.vel, airspeed: view.airspeed, aoa: view.aoa, gLoad: view.gLoad,
         inflation: view.membraneInflation, canopyDeploy: view.canopyDeploy, soil: view.soilAmount,
@@ -439,13 +623,14 @@ async function boot() {
       crashSoil: view.soilAmount, wallProx: view.wallProx, debugMode,
       exposure: debugMode === 2 ? exposureLock * 4 : debugMode === 3 ? exposureLock * 0.25 : undefined,
       shutterScale: shutter, lensWetness: fxPack.lensWetness ?? 0,
-      drs: debugMode === 4 ? 0.5 : drs,
+      drs: debugMode === 4 ? 0.5 : (offscreenMode ? 1 : drs),
     };
     try {
       const keepPost = renderer.post;
       if (debugMode === 1) renderer.post = null;
       renderer.renderFrame(simState, fxPack);
       renderer.post = keepPost;
+      renderedFrames++;
       const sz = [renderer.renderW, renderer.renderH, renderer.canvasW, renderer.canvasH].join('x');
       if (sz !== postSize) { postSize = sz; if (debugMode === 1) renderer.post?.resize?.(renderer.renderW, renderer.renderH, renderer.canvasW, renderer.canvasH); }
     } catch (e) { if (renderErr++ < 3) console.error('[WingCanyon] renderFrame', e); }
@@ -454,14 +639,14 @@ async function boot() {
 
     frameMs += (realDt * 1000 - frameMs) * 0.08;
     drsClock += realDt;
-    if (drsClock > 0.5 && !director && renderer.post?.recommendRenderScale) {
+    if (drsClock > 0.5 && !director && !offscreenMode && renderer.post?.recommendRenderScale) {
       drsClock = 0;
       drs = clamp(renderer.post.recommendRenderScale(frameMs, drs) || drs, 0.5, 1);
     }
     hud.update({
       airspeed: view.airspeed, altitude: view.pos[2], glide: view.glideRatio, wallProx: view.wallProx,
       combo: scorer.multiplier, intensity: scorer.intensity, score: scorer.score,
-      rivalGap: R?.gapSeconds, ghostDelta: ghost ? ghost.splitDelta(view.t, view.s) : null, hasGhost: !!ghost,
+      rivalGap: R?.gapSeconds, ghostDelta: showGhost && ghost ? ghost.splitDelta(view.t, view.s) : null, hasGhost: showGhost && !!ghost,
       camMode: sim.mode, slowMo, recording: clip.recording, recSeconds: clip.elapsed, muted: !!sound.muted, autopilot: view.autopilot,
     });
     hudClock += realDt;
@@ -472,20 +657,28 @@ async function boot() {
   }
 
   window.wingCanyon = {
-    renderer, hud, clip, sound, manifest: man, loadCapsule, buildCapsule, switchRun, setDebugMode, toggleDirector,
-    get sim() { return sim; }, get view() { return view; }, get runId() { return runId; },
+    renderer, hud, clip, sound, cinema, controls, manifest: man,
+    loadCapsule, buildCapsule, switchRun, setDebugMode, toggleDirector,
+    captureFrameDataUrl: (mime = 'image/jpeg', quality = 0.92) => (
+      offState ? captureOffscreenDataUrl(offState, mime, quality) : Promise.resolve(canvas.toDataURL(mime, quality))
+    ),
+    get ready() { return true; },
+    get frameCount() { return renderedFrames; },
+    get sim() { return sim; },
+    get view() { return view; },
+    get runId() { return runId; },
   };
 
   ui.bar.style.width = '100%';
   ui.phase.textContent = 'Ready';
   const start = async () => {
     ui.load.classList.add('wc-gone');
-    canvas.focus();
+    canvas.focus?.();
     try { await sound.unlock(); sound.preload(); } catch (e) { console.warn('[WingCanyon] audio unavailable', e); }
   };
   ui.start.classList.add('wc-ready');
   ui.start.addEventListener('click', start, { once: true });
-  if (params.has('autostart')) start();
+  if (autoStart) start();
   requestAnimationFrame((t) => { lastT = t; frame(t); });
 }
 

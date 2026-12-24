@@ -72,6 +72,34 @@ fn vnoise3(p: vec3f) -> f32 {
   let k = hash13(i + vec3f(1.0, 1.0, 1.0));
   return mix(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), mix(mix(e, g, u.x), mix(h, k, u.x), u.y), u.z);
 }
+fn h21(p: vec2f) -> f32 {
+  var q = fract(p * vec2f(0.1031, 0.1030));
+  q = q + dot(q, q.yx + 33.33);
+  return fract((q.x + q.y) * q.x);
+}
+fn vn2(p: vec2f) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(h21(i), h21(i + vec2f(1.0, 0.0)), u.x),
+    mix(h21(i + vec2f(0.0, 1.0)), h21(i + vec2f(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+fn rot2(a: f32) -> mat2x2f {
+  let c = cos(a); let s = sin(a);
+  return mat2x2f(vec2f(c, s), vec2f(-s, c));
+}
+fn fb2(p0: vec2f) -> f32 {
+  var s = 0.0; var a = 0.5; var p = p0;
+  for (var i = 0; i < 4; i = i + 1) {
+    s = s + a * vn2(p);
+    p = p * 2.02 + vec2f(17.1, 11.7);
+    a = a * 0.5;
+  }
+  return s;
+}
 fn hg(c: f32, g: f32) -> f32 {
   let g2 = g * g;
   return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
@@ -161,50 +189,69 @@ fn volTap(q: vec2i, dims: vec2i) -> vec2i { return min(q * 4 + vec2i(2), dims - 
   let vd = linD(depthAt(fp, dims), ab);
   let dir = rayDirAt(uv);
   let cosV = dot(dir, F.camFwd.xyz);
-  let hit = select(vd / max(cosV, 0.2), 240.0, vd > SKY_D);
-  let L = clamp(hit, 0.5, 240.0);
+  let cloudDens = F.weather.z;
+  let isStorm = smoothstep(0.30, 0.55, cloudDens);
+  let maxDist = mix(132.0, 220.0, isStorm);
+  let hit = select(vd / max(cosV, 0.2), maxDist, vd > SKY_D);
+  let tm = clamp(hit, 0.5, maxDist);
 
   let o = F.camPos.xyz;
   let sunL = F.sunDir.xyz;
-  let ct = dot(dir, sunL);
+  let mu = dot(dir, sunL);
   let sunE = F.sunE.rgb;
   let lumS = luma3(sunE);
-  let ambI = vec3f(0.55, 0.75, 1.15) * lumS * 0.28;
-  let tm = F.time.x;
-  let cloudDens = F.weather.z;
+  let tmSec = F.time.x;
+  let cloudBase = F.weather.x;
   let cloudTop = F.weather.y;
 
-  let phH = mix(hg(ct, 0.75), hg(ct, -0.25), 0.20);       // aerosol haze: strong forward lobe
-  let phC = mix(hg(ct, 0.80), hg(ct, -0.30), 0.25);       // cloud: silver-lining forward lobe + back glow
+  // low-sun physical clear-air gate: outside the tight forward solar aureole, the
+  // near 0..130m canyon air stays crystal-clear so rock & foliage keep full contrast.
+  let gl = mix(0.16, 1.0, smoothstep(0.92, 0.996, mu));
+  let phH = hg(mu, 0.76) + 0.015;
+  let phC = mix(hg(mu, 0.80), hg(mu, -0.28), 0.22);
+  let shaftCol = mix(sunE, vec3f(lumS) * vec3f(1.06, 1.0, 0.88), 0.22);
+  let stormAmb = vec3f(0.54, 0.62, 0.76) * lumS * 0.16;
 
   let jit = ign(in.pos.xy, F.time.w);
-  let dS = L / 14.0;
   var T = 1.0;
   var acc = vec3f(0.0);
-  for (var i = 0; i < 14; i = i + 1) {
-    let t = (f32(i) + jit) * dS;
-    let p = o + dir * t;
-    let nz = vnoise3(p * vec3f(0.013, 0.013, 0.021) + vec3f(tm * 0.9, tm * 0.4, 0.0));
-    let sigH = 0.0010 * exp(-max(p.z, 0.0) / 950.0) * (0.55 + 0.9 * nz);
-    let prof = cloudProfile(p.z);
-    let sigC = 0.034 * cloudDens * prof * (0.55 + 0.9 * nz);
-    let sigT = sigH + sigC + 1e-6;
-    let stepT = exp(-sigT * dS);
+  const N: i32 = 14;
+  var prevD = 0.0;
+  for (var i = 0; i < N; i = i + 1) {
+    let t = (f32(i) + jit) / f32(N);
+    let d = tm * t * t;
+    let dStep = max(d - prevD, tm / f32(N) * 0.15);
+    prevD = d;
+    let p = o + dir * d;
+    let nz = vnoise3(p * vec3f(0.013, 0.013, 0.021) + vec3f(tmSec * 0.7, tmSec * 0.35, 0.0));
 
+    // Fjord: ~4x weaker crisp golden shaft haze (zero milky isotropic grey veil).
+    let nearAttn = exp(-d * 0.0055 - max(p.z - o.z - 8.0, 0.0) * 0.024);
+    let sigH = 0.00024 * nearAttn * (0.60 + 0.80 * nz) * mix(1.0, 0.55, isStorm);
+
+    // Storm: restrict dense cloud scatter strictly to cloudBaseZ..cloudTopZ (610..705m).
+    let prof = cloudProfile(p.z);
+    let inDeck = smoothstep(cloudBase - 6.0, cloudBase + 14.0, p.z) * (1.0 - smoothstep(cloudTop - 16.0, cloudTop + 5.0, p.z));
+    let sigC = 0.032 * cloudDens * isStorm * prof * inDeck * (0.55 + 0.90 * nz);
+
+    let sigT = sigH + sigC + 1e-6;
+    let stepT = exp(-sigT * dStep);
     let sv = shadowWide(p);
-    // cloud self-shadow: optical depth between the sample and the top of the deck along the sun ray
-    let up = clamp(cloudTop - p.z, 0.0, 240.0) / max(sunL.z, 0.12);
-    let tauSun = 0.034 * cloudDens * prof * min(up, 200.0) * 0.5;
-    let visC = sv * exp(-tauSun) + 0.10 * prof;
-    let cloudMix = clamp(sigC / sigT, 0.0, 1.0);
-    let ambCol = mix(ambI, vec3f(lumS * 0.30), cloudMix);
-    let Lh = sunE * (sv * phH * 0.85) + ambI * (0.85 / (4.0 * PI));
-    let Lc = sunE * (visC * phC) + ambCol * (1.0 / (4.0 * PI)) * 1.6;
+
+    // Crisp sun-shaft scattering only where sunlight clears overhangs / arch shadows
+    let Lh = shaftCol * (sv * phH * gl * 1.15);
+
+    // Storm deck silver-lining self-shadowing strictly inside cloud band
+    let up = clamp(cloudTop - p.z, 0.0, 180.0) / max(sunL.z, 0.14);
+    let tauSun = 0.032 * cloudDens * prof * min(up, 180.0) * 0.45;
+    let visC = sv * exp(-tauSun) + 0.09 * inDeck;
+    let Lc = sunE * (visC * phC * 0.95) + stormAmb * (0.85 / (4.0 * PI)) * inDeck;
+
     let src = sigH * Lh + sigC * Lc;
     acc = acc + T * src * (1.0 - stepT) / sigT;
     T = T * stepT;
   }
-  return vec4f(acc, T);
+  return vec4f(acc, clamp(mix(1.0, T, max(isStorm, 0.35)), 0.0, 1.0));
 }
 
 @fragment fn fsVolUp(in: VOut) -> @location(0) vec4f {
@@ -336,7 +383,7 @@ struct POut {
   @location(0) q: vec2f,
   @location(1) @interpolate(flat) d: vec4f,    // kind, seed, density*fade, age
   @location(2) @interpolate(flat) wp: vec4f,   // world centre, radius
-  @location(3) @interpolate(flat) e: vec4f,    // viewDepth, stretch(halfLen/r), spare, spare
+  @location(3) @interpolate(flat) e: vec4f,    // viewDepth, stretch(halfLen/r), sunAxisX, sunAxisY
 };
 
 @vertex fn vsParticle(in: PIn) -> POut {
@@ -344,13 +391,16 @@ struct POut {
   let pos = in.a0.xyz;
   let size = in.a0.w;
   let pv = in.a1.xyz;
-  let camV = (F.camPos.xyz - F.camPosPrev.xyz) / max(F.camPosPrev.w, 1e-4);
+  let kind = i32(in.a2.x + 0.5);
+  let camDt = max(F.camPosPrev.w, 1.0 / 240.0);
+  let camV = (F.camPos.xyz - F.camPosPrev.xyz) / camDt;
   let rel = pv - camV;
-  let T = max(F.time.y, 1.0 / 120.0) * in.a2.w * 0.5;
+  let T = max(F.time.y, 0.0) * in.a2.w * 0.5;
   let cc = F.vp * vec4f(pos, 1.0);
   let ca = F.vp * vec4f(pos + rel * T, 1.0);
   let cb = F.vp * vec4f(pos - rel * T, 1.0);
-  if (cc.w < 0.25 || ca.w < 0.1 || cb.w < 0.1) {
+  let minCamDist = select(0.75, 1.80, kind <= 1);
+  if (cc.w < minCamDist || ca.w < 0.1 || cb.w < 0.1) {
     o.pos = vec4f(2.0, 2.0, 2.0, 1.0);
     o.q = vec2f(0.0); o.d = vec4f(0.0); o.wp = vec4f(0.0); o.e = vec4f(0.0);
     return o;
@@ -364,26 +414,32 @@ struct POut {
   let len = length(axis);
   let dir = select(vec2f(1.0, 0.0), axis / max(len, 1e-6), len > 1e-5);
   let rN = size / (cc.w * F.camFwd.w);
-  let minR = 0.75 * 2.0 * F.res.w;
-  let r = max(rN, minR);
-  let halfLen = min(len * 0.5, 0.45);
+  let minR = 0.70 * 2.0 * F.res.w;
+  let maxR = select(0.055, 0.16, kind <= 1);
+  let r = min(max(rN, minR), maxR);
+  let halfLen = min(len * 0.5, select(0.18, 0.28, kind == 0));
   var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
   let cr = corners[in.vi];
   let off = dir * (cr.x * (halfLen + r)) + vec2f(-dir.y, dir.x) * (cr.y * r);
   let ndc = (nc + off) / sc;
   o.pos = vec4f(ndc, clamp(cc.z / cc.w, 0.0, 1.0), 1.0);
   o.q = cr;
-  let areaFade = min(1.0, (rN * rN) / (r * r));
-  o.d = vec4f(in.a2.x, in.a2.y, in.a2.z * areaFade, in.a1.w);
+
+  // Fade completely within < 1.8m of the camera lens so no giant disc ever fills the lens
+  let nearFade = select(smoothstep(0.75, 2.0, cc.w), smoothstep(1.8, 4.6, cc.w), kind <= 1);
+  let areaFade = min(1.0, (rN * rN) / max(r * r, 1e-8));
+  let sunScreenDir = vec2f(dot(F.sunDir.xyz, F.camRight.xyz), dot(F.sunDir.xyz, F.camUp.xyz));
+  let sDir = vec2f(dot(sunScreenDir, dir), dot(sunScreenDir, vec2f(-dir.y, dir.x)));
+  o.d = vec4f(in.a2.x, in.a2.y, in.a2.z * areaFade * nearFade, in.a1.w);
   o.wp = vec4f(pos, size);
-  o.e = vec4f(cc.w, halfLen / r, 0.0, 0.0);
+  o.e = vec4f(cc.w, halfLen / max(r, 1e-5), sDir.x, sDir.y);
   return o;
 }
 
 fn skyAmbient(z: f32) -> vec3f {
-  let lumS = luma3(F.sunE.rgb);
+  let lumS = max(luma3(F.sunE.rgb), 1.0);
   let cm = cloudProfile(z) * clamp(F.weather.z * 1.4, 0.0, 1.0);
-  return mix(vec3f(0.26, 0.37, 0.62), vec3f(0.55, 0.58, 0.62), cm) * lumS * 0.14;
+  return mix(vec3f(0.46, 0.56, 0.78), vec3f(0.68, 0.70, 0.74), cm) * lumS * 0.24;
 }
 
 @fragment fn fsParticle(in: POut) -> @location(0) vec4f {
@@ -391,6 +447,7 @@ fn skyAmbient(z: f32) -> vec3f {
   let seed = in.d.y;
   let dens = in.d.z;
   let age = in.d.w;
+  if (dens <= 0.002) { discard; }
   let st = in.e.y;
   let size = in.wp.w;
   // capsule footprint: round caps, stretched along the screen-space motion axis
@@ -399,12 +456,12 @@ fn skyAmbient(z: f32) -> vec3f {
   let rr = length(vec2f(ex, in.q.y));
   if (rr >= 1.0) { discard; }
 
-  // soft-particle occlusion against scene depth
+  // soft-particle occlusion against scene depth (zero visibility behind rock/terrain)
   let dims = vec2i(textureDimensions(tDepth));
   let ab = projAB();
   let sceneD = min(linD(depthAt(vec2i(in.pos.xy), dims), ab), 8000.0);
   let vd = in.e.x;
-  let soft = smoothstep(0.0, 1.0, (sceneD - vd) / (size * 1.2 + 0.15) + 0.5);
+  let soft = smoothstep(0.0, 1.0, (sceneD - vd) / max(size * 1.4 + 0.22, 0.25));
   if (soft <= 0.002) { discard; }
 
   let wp = in.wp.xyz;
@@ -413,43 +470,62 @@ fn skyAmbient(z: f32) -> vec3f {
   let c = dot(L, vdir);
   let sunE = F.sunE.rgb;
   let vis = shadowWide(wp);
-  let amb = skyAmbient(wp.z);
-  let nz = vnoise3(vec3f(in.q * 2.3, 0.0) + vec3f(seed * 37.0, seed * 11.0, age * 1.7));
-  let prof = pow(1.0 - rr * rr, 2.0);
+  let skyAmb = skyAmbient(wp.z);
+  let sunAxis = in.e.zw;
+  let R_ = rot2(seed * 47.0 + age * (seed - 0.5) * 1.6);
 
   var rgb = vec3f(0.0);
   var alpha = 0.0;
   if (kind == 0) {
-    // wingtip / tail vortex condensation: crisp filament that diffuses into a puff
-    let fil = pow(1.0 - rr, 1.5) * mix(1.0, 0.55 + 0.9 * nz, smoothstep(0.1, 0.6, age));
-    alpha = fil * dens * smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.45, 1.0, age));
-    let Lr = sunE * vis * (0.08 + 0.95 * hg(c, 0.62)) + amb;
-    rgb = Lr * vec3f(0.96, 0.97, 1.0);
+    // Wingtip / tail vortex vapor ribbon: delicate FBM-torn filament, bright forward-lit
+    let uv = vec2f(in.q.x * (st * 0.45 + 1.0), in.q.y) * 1.5;
+    let w = vec2f(fb2(uv + seed * 31.0), fb2(uv * 1.3 + seed * 17.0 + 9.0)) - 0.5;
+    let m = fb2(uv * 2.1 + w * 1.8 + seed * 19.0);
+    let fil = pow(max(1.0 - rr, 0.0), 1.6) * mix(0.60, 1.25, m);
+    alpha = clamp(fil * dens * smoothstep(0.0, 0.06, age) * (1.0 - smoothstep(0.35, 1.0, age)), 0.0, 0.28);
+    let phase = 0.14 + 0.90 * hg(c, 0.64);
+    rgb = (sunE * (mix(0.34, 1.0, vis) * phase) + skyAmb * 0.85) * vec3f(0.97, 0.98, 1.0);
   } else if (kind == 1) {
-    // waterfall spray & drifting cloud wisps: forward Mie, silver rim, depth-softened
-    alpha = prof * (0.45 + 0.8 * nz) * dens * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.5, 1.0, age));
-    let phase = mix(hg(c, 0.80), hg(c, -0.25), 0.22);
-    let rim = pow(1.0 - rr, 3.0);
-    let Lr = sunE * vis * (0.10 + 1.15 * phase * (0.6 + 0.8 * rim)) + amb * 1.25;
-    rgb = Lr * vec3f(0.97, 0.98, 1.0);
+    // Waterfall spray, drifting air wisps & warm crash dust: torn multi-octave FBM cloudlets (never smooth circles!)
+    let v = R_ * (in.q * vec2f(min(st + 1.0, 1.55), 1.0) * 0.85);
+    let w = vec2f(fb2(v * 1.25 + seed * 61.0), fb2(v * 1.45 + seed * 17.0 + 9.0)) - 0.5;
+    let m = fb2(v * 2.3 + w * 2.5 + seed * 37.0);
+    let rrW = rr * (1.0 + 0.95 * w.x + 0.45 * w.y);
+    let e = clamp(1.0 - rrW * rrW, 0.0, 1.0) * 1.25 * smoothstep(1.0, 0.62, rr) - (1.0 - m) * mix(0.62, 1.08, age);
+    let wisp = smoothstep(0.0, 0.72, e) * mix(0.55, 1.35, fb2(v * 5.0 + w * 2.8 + seed * 7.0));
+    let ms = fb2((v + R_ * sunAxis * 0.28) * 2.3 + w * 2.5 + seed * 37.0);
+    let selfLit = clamp(1.0 + 1.8 * (m - ms) + 0.30 * dot(in.q, sunAxis), 0.72, 1.65);
+    let phase = mix(hg(c, 0.76), hg(c, -0.22), 0.24) + 0.14;
+    let isDust = smoothstep(0.02, 0.25, F.sunE.w);
+    let tint = mix(vec3f(0.96, 0.97, 1.0), vec3f(0.88, 0.80, 0.68), isDust);
+    let Lr = sunE * (mix(0.38, 1.0, vis) * phase) + skyAmb * 0.85;
+    rgb = Lr * selfLit * tint;
+    alpha = clamp(wisp * dens * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.42, 1.0, age)), 0.0, 0.32);
   } else if (kind == 2) {
-    // dust / snow crystals: tiny, mostly invisible except for sun glints
+    // Tiny dust / snow crystals: subtle sunlit glints
     let tw = pow(0.5 + 0.5 * sin(F.time.x * 11.0 + seed * 91.0), 6.0);
-    alpha = pow(1.0 - rr, 2.2) * dens * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.6, 1.0, age));
-    let Lr = sunE * vis * (0.22 + 7.0 * tw * hg(c, 0.55)) + amb * 0.9;
-    rgb = Lr * vec3f(1.0, 0.97, 0.93);
+    let n = fb2(in.q * 2.4 + seed * 53.0);
+    alpha = clamp(pow(max(1.0 - rr, 0.0), 2.2) * (0.65 + 0.6 * n) * dens * smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.55, 1.0, age)), 0.0, 0.30);
+    let Lr = sunE * (mix(0.35, 1.0, vis) * (0.20 + 3.2 * tw * hg(c, 0.55))) + skyAmb * 0.95;
+    rgb = Lr * vec3f(1.0, 0.97, 0.92);
   } else {
-    // crash debris: shaded rounded clods / stones / torn heather / snow
-    let z2 = sqrt(max(1.0 - dot(in.q, in.q), 0.0));
+    // Small irregular crash rock chips / clods / snow flecks (never dark black circles)
+    let an = seed * 40.0 + age * (seed - 0.5) * 18.0;
+    let qr = rot2(an) * in.q;
+    let rChip = length(qr) * (1.0 + 0.48 * (fb2(qr * 1.9 + seed * 91.0) - 0.5));
+    let chipMask = smoothstep(0.92, 0.70, rChip);
+    if (chipMask <= 0.01) { discard; }
+    let z2 = sqrt(max(1.0 - min(dot(in.q, in.q), 1.0), 0.0));
     let n = normalize(F.camRight.xyz * in.q.x + F.camUp.xyz * in.q.y - F.camFwd.xyz * z2);
-    var alb = vec3f(0.17, 0.165, 0.16);
-    if (seed > 0.5 && seed <= 0.8) { alb = vec3f(0.11, 0.072, 0.045); }
-    if (seed > 0.8) { alb = vec3f(0.78, 0.8, 0.84); }
-    alb = alb * (0.75 + 0.5 * nz);
-    let lam = clamp(dot(n, L), 0.0, 1.0);
-    rgb = alb * (sunE * vis * lam / PI + amb * (0.55 + 0.45 * n.y));
-    alpha = smoothstep(1.0, 0.82, rr) * 0.96 * dens * (1.0 - smoothstep(0.85, 1.0, age));
+    var alb = mix(vec3f(0.36, 0.32, 0.28), vec3f(0.54, 0.48, 0.42), fract(seed * 19.0));
+    if (seed > 0.5 && seed <= 0.8) { alb = mix(vec3f(0.34, 0.25, 0.17), vec3f(0.46, 0.36, 0.24), fract(seed * 29.0)); }
+    if (seed > 0.8) { alb = vec3f(0.84, 0.86, 0.90); }
+    alb = alb * (0.78 + 0.44 * fb2(qr * 3.0 + seed * 17.0));
+    let lam = max(dot(n, L), 0.18);
+    rgb = alb * (sunE * (mix(0.28, 1.0, vis) * lam / PI) + skyAmb * 0.85 * (0.6 + 0.4 * n.y));
+    alpha = clamp(chipMask * 0.85 * dens * (1.0 - smoothstep(0.80, 1.0, age)), 0.0, 0.85);
   }
   alpha = clamp(alpha * soft, 0.0, 1.0);
+  if (alpha <= 0.002) { discard; }
   return vec4f(rgb * alpha, alpha);
 }
