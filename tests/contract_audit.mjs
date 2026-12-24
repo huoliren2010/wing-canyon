@@ -190,18 +190,18 @@ const collectDeclarators = (src, from) => {
 };
 function parseExports(src) {
   const s = stripComments(src); const names = new Set(); const stars = [];
-  for (const m of s.matchAll(/\bexport\s+(?:async\s+)?(?:function\*?|class)\s+([\w$]+)/g)) names.add(m[1]);
-  for (const m of s.matchAll(/\bexport\s+(?:const|let|var)\s+/g)) for (const n of collectDeclarators(s, m.index + m[0].length)) names.add(n);
-  for (const m of s.matchAll(/\bexport\s*\{([^}]*)\}(?:\s*from\s*['"]([^'"]+)['"])?/g)) {
+  for (const m of s.matchAll(/^[ \t]*export\s+(?:async\s+)?(?:function\*?|class)\s+([\w$]+)/gm)) names.add(m[1]);
+  for (const m of s.matchAll(/^[ \t]*export\s+(?:const|let|var)\s+/gm)) for (const n of collectDeclarators(s, m.index + m[0].length)) names.add(n);
+  for (const m of s.matchAll(/^[ \t]*export\s*\{([^}]*)\}(?:\s*from\s*['"]([^'"]+)['"])?/gm)) {
     for (const part of m[1].split(',')) { const p = part.trim(); if (!p) continue; const mm = /(?:[\w$]+\s+as\s+)?([\w$]+)$/.exec(p); if (mm) names.add(mm[1]); }
   }
-  for (const m of s.matchAll(/\bexport\s*\*\s*from\s*['"]([^'"]+)['"]/g)) stars.push(m[1]);
-  if (/\bexport\s+default\b/.test(s)) names.add('default');
+  for (const m of s.matchAll(/^[ \t]*export\s*\*\s*from\s*['"]([^'"]+)['"]/gm)) stars.push(m[1]);
+  if (/^[ \t]*export\s+default\b/m.test(s)) names.add('default');
   return { names, stars };
 }
 function parseNamedImports(src) {
   const out = []; const s = stripComments(src);
-  for (const m of s.matchAll(/\b(?:import|export)\s*(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g)) {
+  for (const m of s.matchAll(/^[ \t]*(?:import|export)\s*(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/gm)) {
     const names = m[1].split(',').map((x) => x.trim()).filter(Boolean).map((x) => x.split(/\s+as\s+/)[0].trim());
     out.push({ spec: m[2], names });
   }
@@ -331,11 +331,13 @@ rule('WGSL: struct Frame matches F_OFF byte-for-byte (std140 / 16-byte alignment
     }
   });
 
-rule('WGSL: @group(0) bindings follow G0_BINDINGS (index + resource kind), no duplicate slots',
+rule('WGSL: @group(0) bindings of render modules follow G0_BINDINGS (index + resource kind), no duplicate slots',
   (v) => wgslFiles(v).length > 0,
   (v, r) => {
     for (const f of wgslFiles(v)) {
-      const bs = parseBindings(v.read(f)); const seen = new Set();
+      const src0 = v.read(f);
+      if (!parseEntryPoints(src0).some((e) => e.stage !== 'compute')) continue; // compute-only modules (skin.wgsl) own a private bind-group layout
+      const bs = parseBindings(src0); const seen = new Set();
       for (const b of bs) {
         const key = `${b.group}:${b.binding}`;
         if (seen.has(key)) r.err(`${f}: duplicate @group(${b.group}) @binding(${b.binding}) (${b.name})`);

@@ -182,7 +182,7 @@ def bgl_entry(wgpu, b):
     vis = S.VERTEX | S.FRAGMENT | S.COMPUTE
     e = {"binding": b["binding"], "visibility": vis}
     if b["space"] == "uniform":
-        e["buffer"] = {"type": "uniform", "min_binding_size": FRAME_BYTES if t == "Frame" else 16}
+        e["buffer"] = {"type": "uniform", **({"min_binding_size": FRAME_BYTES} if t == "Frame" else {})}
     elif b["space"] in ("storage",):
         return None
     elif t == "sampler":
@@ -269,22 +269,31 @@ def smoke_pipelines(wgpu, device, rep, label, f, src, module):
             (rep.warn if err else rep.ok)(f"{label}:{f}: compute pipeline {e['name']}" + (f" -> {err}" if err else ""))
             done += 1
         elif e["stage"] == "fragment":
-            vname = VERTEX_PARTNER.get(e["name"]) or ("vsFull" if "vsFull" in vertex else None)
-            if vname not in vertex:
+            hint = VERTEX_PARTNER.get(e["name"]) or ("vsFull" if "vsFull" in vertex else None)
+            cands = ([hint] if hint in vertex else []) + [n for n in vertex if n != hint]
+            if not cands:
                 continue
-            try:
-                vbufs = vertex_buffers(src, vertex[vname])
-            except Exception as ex:  # noqa
-                rep.info(f"{label}:{f}: {e['name']}+{vname} skipped (vertex inputs not representable: {ex})"); continue
             nout = 1
             if e["ret"] and not e["ret"].startswith("@"):
                 nout = max([int(idx) + 1 for _a, idx, _n, _t in struct_fields(src, e["ret"]) if idx != ""] or [1])
             targets = [{"format": "rgba16float"} for _ in range(nout)]
-            _, err = scoped(device, lambda: device.create_render_pipeline(
-                layout=layout, vertex={"module": module, "entry_point": vname, **({"buffers": vbufs} if vbufs else {})},
-                fragment={"module": module, "entry_point": e["name"], "targets": targets},
-                primitive={"topology": "triangle-list"}))
-            (rep.warn if err else rep.ok)(f"{label}:{f}: render pipeline {vname}+{e['name']} ({nout} RT)" + (f" -> {err}" if err else ""))
+            first_err, ok_pair = None, None
+            for vname in cands:
+                try:
+                    vbufs = vertex_buffers(src, vertex[vname])
+                except Exception as ex:  # noqa
+                    first_err = first_err or f"{vname}: vertex inputs not representable ({ex})"; continue
+                _, err = scoped(device, lambda: device.create_render_pipeline(
+                    layout=layout, vertex={"module": module, "entry_point": vname, **({"buffers": vbufs} if vbufs else {})},
+                    fragment={"module": module, "entry_point": e["name"], "targets": targets},
+                    primitive={"topology": "triangle-list"}))
+                if err is None:
+                    ok_pair = vname; break
+                first_err = first_err or f"{vname}: {err}"
+            if ok_pair:
+                rep.ok(f"{label}:{f}: render pipeline {ok_pair}+{e['name']} ({nout} RT)")
+            else:
+                rep.warn(f"{label}:{f}: no vertex entry in this module links with {e['name']} -> {first_err}")
             done += 1
     if not done:
         rep.info(f"{label}:{f}: no pipeline pairs to smoke-test")
@@ -325,7 +334,7 @@ def stage_shaders(rep, sources, wgpu, device, args):
             rep.ok(f"{s.label}:{f}: compiled ({len(entry_points(src))} entry points)")
             if not args.no_pipelines:
                 try:
-                    smoke_pipelines(wgpu, device, rep, s.label, f, src, module)
+                    smoke_pipelines(wgpu, device, rep, s.label, f, code, module)
                 except Exception as e:  # noqa
                     rep.warn(f"{s.label}:{f}: pipeline smoke crashed: {e}")
     if total == 0:
