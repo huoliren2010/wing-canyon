@@ -1,0 +1,252 @@
+{
+  "version": 1,
+  "generatedBy": "pipeline/bake_all_gpu.py",
+  "layoutVersion": "wingrenderer-v1",
+  "renderer": {
+    "branch": "feat/render-shaders",
+    "worldVertex": [
+      "x",
+      "y",
+      "z",
+      "nx",
+      "ny",
+      "nz",
+      "matId",
+      "u",
+      "v",
+      "wetness",
+      "farSunVis",
+      "skyVis",
+      "cavity",
+      "wallFactor"
+    ],
+    "pilotPsd": [
+      "inflation",
+      "highAoaBillow",
+      "gLoadFlatten",
+      "flare"
+    ],
+    "probes": "list {probes:[{p,c}]}",
+    "skyRGBMRange": 16.0
+  },
+  "device": "NVIDIA L4",
+  "totalBytes": 22394862,
+  "textures": {
+    "groundAlbArr": [
+      "assets/tex/granite_d.jpg",
+      "assets/tex/cracked_rock_d.jpg",
+      "assets/tex/scree_d.jpg",
+      "assets/tex/tundra_moss_d.jpg",
+      "assets/tex/snow_d.jpg",
+      "assets/tex/suit_ripstop_d.jpg"
+    ],
+    "groundNrmArr": [
+      "assets/tex/granite_n.jpg",
+      "assets/tex/cracked_rock_n.jpg",
+      "assets/tex/scree_n.jpg",
+      "assets/tex/tundra_moss_n.jpg",
+      "assets/tex/snow_n.jpg",
+      "assets/tex/suit_ripstop_n.jpg",
+      "assets/tex/waves.png"
+    ],
+    "sky": {
+      "fjord": "assets/tex/sky_fjord.png",
+      "storm": "assets/tex/sky_storm.png"
+    },
+    "skyEncoding": "rgbm_16",
+    "skyRGBMRange": 16.0,
+    "blueNoise": "assets/tex/bluenoise.png"
+  },
+  "pilot": {
+    "bin": "assets/pilot.bin",
+    "json": "assets/pilot.json"
+  },
+  "worlds": {
+    "fjord": {
+      "bin": "assets/world_fjord.bin",
+      "json": "assets/world_fjord.json",
+      "probes": "assets/probes_fjord.json"
+    },
+    "storm": {
+      "bin": "assets/world_storm.bin",
+      "json": "assets/world_storm.json",
+      "probes": "assets/probes_storm.json"
+    }
+  },
+  "audio": [
+    "assets/audio/wind_low.mp3",
+    "assets/audio/wind_tear.mp3",
+    "assets/audio/suit_flutter.mp3",
+    "assets/audio/wall_whoosh.mp3",
+    "assets/audio/waterfall.mp3",
+    "assets/audio/rival_pass.mp3",
+    "assets/audio/canopy_snatch.mp3",
+    "assets/audio/canopy_fly.mp3",
+    "assets/audio/hit_granite.mp3",
+    "assets/audio/hit_scree.mp3",
+    "assets/audio/scrape_suit.mp3"
+  ],
+  "stats": {
+    "world_fjord": {
+      "verts": 46080,
+      "tris": 88242,
+      "bytes": 3639384
+    },
+    "world_storm": {
+      "verts": 46080,
+      "tris": 88242,
+      "bytes": 3639384
+    },
+    "pilot": {
+      "verts": 20370,
+      "tris": 40034,
+      "bytes": 7389280,
+      "cageNodes": 480
+    },
+    "texturesSeconds": 8.96,
+    "totalBakeSeconds": 32.74,
+    "alignSeconds": 7.21
+  },
+  "files": {
+    "assets/audio/canopy_fly.mp3": {
+      "bytes": 96813,
+      "sha256": "c74f337fb3ae45bc35e8cc9e42f031ab5f4f9c530c47a7c26d2e7d9a7fe8e17f"
+    },
+    "assets/audio/canopy_snatch.mp3": {
+      "bytes": 57165,
+      "sha256": "bfd9138f14740a6994835dab5d9702c793b8e7da06c2ebdd4427cf15c3ac5471"
+    },
+    "assets/audio/hit_granite.mp3": {
+      "bytes": 33165,
+      "sha256": "179430a4fde385e572000068e671519e1d833bcc442be81ddc9ac877f43a5540"
+    },
+    "assets/audio/hit_scree.mp3": {
+      "bytes": 37005,
+      "sha256": "68d58d7fe3cdef179196428108b0b597020bb8387f880129307f941013f8583e"
+    },
+    "assets/audio/rival_pass.mp3": {
+      "bytes": 65325,
+      "sha256": "7cf6c897fd376779b3f4f64836697159e28b66985508d0de326a3934515a2fdf"
+    },
+    "assets/audio/scrape_suit.mp3": {
+      "bytes": 29325,
+      "sha256": "0155b5b2cf0e356fa3578076f9bb27c306e8c1a9775f31597ce458842272546e"
+    },
+    "assets/audio/suit_flutter.mp3": {
+      "bytes": 96813,
+      "sha256": "8c66bff1926802b3dcc72babd94c970f801e378c84f29c4649be3924675bce8f"
+    },
+    "assets/audio/wall_whoosh.mp3": {
+      "bytes": 96813,
+      "sha256": "3b2e122dc36b44e2b5dae446b220a1385b5c00af5119b5cb012f930ae32c1d9e"
+    },
+    "assets/audio/waterfall.mp3": {
+      "bytes": 129069,
+      "sha256": "1558fe92bfb25ec14a86dcc8ecdbc970b759dddcf477cef33572f177900bb007"
+    },
+    "assets/audio/wind_low.mp3": {
+      "bytes": 121005,
+      "sha256": "e6fc95273e1a0ac949720d71b8e5e939c80db6c249b6ca829aa2ad712519d6a7"
+    },
+    "assets/audio/wind_tear.mp3": {
+      "bytes": 121005,
+      "sha256": "e97440b40a08e2b49f35499d38ea7d93d3201999e90d0b7d3b366375b89c7871"
+    },
+    "assets/pilot.bin": {
+      "bytes": 7389280,
+      "sha256": "c099c31003102271238d3c49850eaa61c16462ef9139eceb2f0ce41b9f734bbf"
+    },
+    "assets/pilot.json": {
+      "bytes": 131169,
+      "sha256": "38ce6fbed0fe53e17a27002fd4a7592982fe3e1570663c533b4329ff231636e2"
+    },
+    "assets/probes_fjord.json": {
+      "bytes": 307916,
+      "sha256": "5a16c85c08361341f97743f81d392f139b80d9ffe5a3218b1e1f94a8122a0c73"
+    },
+    "assets/probes_storm.json": {
+      "bytes": 307983,
+      "sha256": "877e991474cc574929a6085b89123c5833ecf306605eb5d7765f29e53cefd124"
+    },
+    "assets/tex/bluenoise.png": {
+      "bytes": 16516,
+      "sha256": "f939c15f38a090a9a860b3701bd73510d2a486d24cbdb4f5b988cc09165c0741"
+    },
+    "assets/tex/cracked_rock_d.jpg": {
+      "bytes": 142198,
+      "sha256": "09546333a938d3fb76a2577e0fb3fdab40fa0b4f879cdad1d8496c67637ba55b"
+    },
+    "assets/tex/cracked_rock_n.jpg": {
+      "bytes": 521710,
+      "sha256": "62782ca0a005febd7504d6d170496f4a43f904621d3ac77cf1fafbab4cbf81b5"
+    },
+    "assets/tex/granite_d.jpg": {
+      "bytes": 120626,
+      "sha256": "b5742a390d00ee1a8c15d455ffa0c05f8c7ded9807136908fa4747dc6ac3ce81"
+    },
+    "assets/tex/granite_n.jpg": {
+      "bytes": 457846,
+      "sha256": "a30848834e8be1ab7f3c0ce8b9e838659ba9c753a0fbe668e808345463f04d3c"
+    },
+    "assets/tex/scree_d.jpg": {
+      "bytes": 119280,
+      "sha256": "eae2da069a83d4fbfb8f97f3acdcea5099126808f0c95060d24852142e1ede33"
+    },
+    "assets/tex/scree_n.jpg": {
+      "bytes": 575238,
+      "sha256": "b8b5a07ac15e2a8e70818dd07fcc23c4477310601ba37c190b2a8a223858821e"
+    },
+    "assets/tex/sky_fjord.png": {
+      "bytes": 328346,
+      "sha256": "fc2fa5e63f240ea2d3ad164da32f9082bca1c3c956944d2f13207bdd7627587e"
+    },
+    "assets/tex/sky_storm.png": {
+      "bytes": 496264,
+      "sha256": "d5d1362bae90038c4d660127663ad9620daaf928f5238dda4f479c23e396ef57"
+    },
+    "assets/tex/snow_d.jpg": {
+      "bytes": 30887,
+      "sha256": "d37850fb8b7d3bf25e2282e029b43b6abbeb76b81ef95005ef679b7a36ddfcaa"
+    },
+    "assets/tex/snow_n.jpg": {
+      "bytes": 233011,
+      "sha256": "604c63523276eed47ff92d42c33b9c6ac6d3f129eb1bdd705cb8fbf0a1f9df3b"
+    },
+    "assets/tex/suit_ripstop_d.jpg": {
+      "bytes": 137679,
+      "sha256": "17b34bbbadd177b645fe4a06f2c06aa187aa14bcb47afe5fb2eabb8b944510f7"
+    },
+    "assets/tex/suit_ripstop_n.jpg": {
+      "bytes": 626400,
+      "sha256": "25a85c6caa31a3790207fbd008934ba411240d4c3a4f7f6d3a35aa599a9597ab"
+    },
+    "assets/tex/tundra_moss_d.jpg": {
+      "bytes": 78433,
+      "sha256": "ba2d98baa96864df0f90f86be5a1df5c00003d4ca0cf05813acaf7de03ae575b"
+    },
+    "assets/tex/tundra_moss_n.jpg": {
+      "bytes": 306863,
+      "sha256": "6571de9bab11220bd8b94f91fa13047b9a0f39b2e23e5c06e2fa2f359610abf7"
+    },
+    "assets/tex/waves.png": {
+      "bytes": 1854029,
+      "sha256": "84caa88870946a8be84967a99eabb03abc1fc393561379621178ed14b340e37f"
+    },
+    "assets/world_fjord.bin": {
+      "bytes": 3639384,
+      "sha256": "85bcff76559acc4f77f5ed5f82d4e6adebbe0513c585a13aca44f1214e97a800"
+    },
+    "assets/world_fjord.json": {
+      "bytes": 25459,
+      "sha256": "d7bfa8089989f3257971500be4f30e396456644f0f6f4f7aa87ac72cc084bcd5"
+    },
+    "assets/world_storm.bin": {
+      "bytes": 3639384,
+      "sha256": "a378a04d272594f5da83416267ad8d3a70104fda72afa95dfeaf1361bbf3b88c"
+    },
+    "assets/world_storm.json": {
+      "bytes": 25458,
+      "sha256": "70bb760f2c8e50aed2ab09b29ace46d9b3311ebc8c7a96ceb3f9bb796eb3fb74"
+    }
+  }
+}
