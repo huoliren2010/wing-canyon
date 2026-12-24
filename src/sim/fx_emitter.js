@@ -8,8 +8,12 @@
 // GPU instance layout (PARTICLE_STRIDE_FLOATS = 12 floats = 48 bytes):
 //   [0..2] pos.xyz  [3] radius(m) | [4..6] vel.xyz  [7] age01 | [8] kind  [9] seed  [10] density  [11] shutterScale
 //
-// simState fields read (all optional, sane fallbacks): pos|position, vel|velocity, airspeed, gLoad,
-//   wallProx, wallDir|wallNormal, crashed, right, wingtipL/wingtipR (or wingtips[0..1]).
+// simState fields read (FlightSim.view() output, all optional with sane fallbacks):
+//   pos|position, vel|velocity, airspeed, gLoad, wallProx, crashed, blows[{pos,speed,..}], camera{pos,vel},
+//   pilotMat (column-major body->world: col0 = right, col1 = forward, col2 = up, col3 = pos) -> right axis and
+//   wingtips are derived from it (explicit right / wingtipL / wingtipR / wingtips[] still win when supplied).
+//   Wall direction: wallDir | wallNormal | track.rockSignedDistance(pos) normal | track.projectSU fallback.
+//   Crash origin: crashPos | blows[0].pos | pos.
 
 export const PARTICLE_STRIDE_FLOATS = 12;
 export const PARTICLE_KIND = Object.freeze({ VORTEX: 0, SPRAY: 1, DUST: 2, DEBRIS: 3 });
@@ -17,6 +21,8 @@ export const PARTICLE_KIND = Object.freeze({ VORTEX: 0, SPRAY: 1, DUST: 2, DEBRI
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0 || 1e-6), 0, 1); return t * t * (3 - 2 * t); };
 const hypot3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
+const WING_HALF_SPAN = 0.85; // m, arm-wing tip in pilot-local X
+const mulPoint = (m, x, y, z) => [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
 
 function vec3(o, fb = [0, 0, 0]) {
   if (!o) return fb;
@@ -110,7 +116,8 @@ export class FxEmitter {
   step(dt, simState, track) {
     dt = clamp(dt || 0, 0, 0.1);
     const s = simState || {};
-    const pos = vec3(s.pos ?? s.position);
+    const pm = s.pilotMat && s.pilotMat.length >= 16 ? s.pilotMat : null;
+    const pos = vec3(s.pos ?? s.position, pm ? [pm[12], pm[13], pm[14]] : [0, 0, 0]);
     const vel = vec3(s.vel ?? s.velocity);
     const speed = s.airspeed ?? hypot3(vel[0], vel[1], vel[2]);
     const g = s.gLoad ?? 1;
@@ -123,6 +130,10 @@ export class FxEmitter {
     const fl = hypot3(fx, fy, fz);
     if (fl > 1e-3) { fx /= fl; fy /= fl; fz /= fl; } else { fx = 0; fy = 1; fz = 0; }
     let right = vec3(s.right, null);
+    if (!right && pm) {
+      const rl = hypot3(pm[0], pm[1], pm[2]);
+      if (rl > 1e-4) right = [pm[0] / rl, pm[1] / rl, pm[2] / rl];
+    }
     if (!right) {
       right = [fy, -fx, 0];
       const rl = Math.hypot(right[0], right[1]);
@@ -144,8 +155,8 @@ export class FxEmitter {
     let vint = clamp((g - 1.75) / 1.5, 0, 1);
     vint = Math.max(vint, humid * 0.55 * clamp((g - 1.15) / 1.0, 0, 1));
     if (!crashed && vint > 0.01 && speed > 12) {
-      const tipL = vec3(s.wingtipL ?? s.wingtips?.[0], [pos[0] - right[0] * 0.85, pos[1] - right[1] * 0.85, pos[2] - right[2] * 0.85]);
-      const tipR = vec3(s.wingtipR ?? s.wingtips?.[1], [pos[0] + right[0] * 0.85, pos[1] + right[1] * 0.85, pos[2] + right[2] * 0.85]);
+      const tipL = vec3(s.wingtipL ?? s.wingtips?.[0], pm ? mulPoint(pm, -WING_HALF_SPAN, 0, 0) : [pos[0] - right[0] * 0.85, pos[1] - right[1] * 0.85, pos[2] - right[2] * 0.85]);
+      const tipR = vec3(s.wingtipR ?? s.wingtips?.[1], pm ? mulPoint(pm, WING_HALF_SPAN, 0, 0) : [pos[0] + right[0] * 0.85, pos[1] + right[1] * 0.85, pos[2] + right[2] * 0.85]);
       const nl = this._burst(80 * vint, 'tipL', dt), nr = this._burst(80 * vint, 'tipR', dt);
       for (let i = 0; i < nl; i++) this._vortex(tipL, vint);
       for (let i = 0; i < nr; i++) this._vortex(tipR, vint);
@@ -203,6 +214,10 @@ export class FxEmitter {
         const n = vec3(s.wallNormal, null);
         if (n) wd = [-n[0], -n[1], -n[2]];
       }
+      if (!wd && track?.rockSignedDistance) {     // FlightSim does not export a wall direction: ask the rock SDF (outward normal)
+        const h = track.rockSignedDistance(pos[0], pos[1], pos[2]);
+        if (h && Number.isFinite(h.nx) && Number.isFinite(h.ny) && Number.isFinite(h.nz)) wd = [-h.nx, -h.ny, -h.nz];
+      }
       if (!wd && track?.projectSU) {
         const su = track.projectSU(pos[0], pos[1]);
         const sg = su.u >= 0 ? 1 : -1;
@@ -230,7 +245,7 @@ export class FxEmitter {
     // ---- kind 3 (+ puffs): crash debris, scree, torn heather / snow
     if (crashed && !this._wasCrashed) {
       this._crashT = 0;
-      const cp = vec3(s.crashPos, pos);
+      const cp = vec3(s.crashPos ?? s.blows?.[0]?.pos, pos);
       for (let i = 0; i < 230; i++) {
         const th = this.rnd() * 6.2832, up = Math.pow(this.rnd(), 0.7), sp = this.rr(3, 24) * (0.4 + 0.6 * this.rnd());
         const h = Math.sqrt(1 - up * up);
@@ -256,9 +271,31 @@ export class FxEmitter {
         }
       }
     }
+    if (s.blows && s.blows.length && !(crashed && !this._wasCrashed)) {   // follow-up impacts of the ragdoll
+      for (const b of s.blows) this._blow(b, vel);
+    }
     this._wasCrashed = crashed;
 
     this._stepLens(dt, speed, Math.max(mist, clamp(cloudAt(pos[2]) * 1.15, 0, 1)));
+  }
+
+  // one ragdoll limb impact (FlightSim.blows[]: { part, surface, speed, pos, t })
+  _blow(b, vel) {
+    const bp = vec3(b?.pos, null);
+    if (!bp) return;
+    const sp = clamp(b.speed ?? 0, 0, 60);
+    const n = Math.min(12, Math.ceil(sp * 0.25));
+    for (let i = 0; i < n; i++) {
+      const th = this.rnd() * 6.2832, up = Math.pow(this.rnd(), 0.7), v = this.rr(1, 0.35 * sp + 2);
+      const h = Math.sqrt(1 - up * up);
+      this._spawn(PARTICLE_KIND.DEBRIS, bp[0] + this.rr(-0.2, 0.2), bp[1] + this.rr(-0.2, 0.2), bp[2] + this.rr(0, 0.3),
+        vel[0] * 0.15 + Math.cos(th) * h * v, vel[1] * 0.15 + Math.sin(th) * h * v, up * v + 1,
+        this.rr(0.04, 0.18), 0, this.rr(2.5, 5), 0.96, 2);
+    }
+    if (sp > 6) {
+      this._spawn(PARTICLE_KIND.SPRAY, bp[0], bp[1], bp[2] + 0.3, vel[0] * 0.05 + this.rr(-1, 1), vel[1] * 0.05 + this.rr(-1, 1), this.rr(0.4, 2),
+        this.rr(0.5, 1.0), this.rr(1.8, 3.2), this.rr(1.5, 3), 0.30 + 0.004 * sp);
+    }
   }
 
   _vortex(p, k) {
@@ -362,6 +399,13 @@ export class FxEmitter {
       const o = s * 9, q = s * 4;
       this.lensDrops[q] = L[o]; this.lensDrops[q + 1] = L[o + 1]; this.lensDrops[q + 2] = L[o + 2]; this.lensDrops[q + 3] = L[o + 3];
     }
+  }
+
+  // Convenience for the render loop: step the emitter from a FlightSim.view() and pack around its camera.
+  update(dt, simState, track, shutterScale = 1) {
+    this.step(dt, simState, track);
+    const cam = simState?.camera;
+    return this.pack(cam?.pos ?? simState?.pos ?? simState?.pilotMat?.slice?.(12, 15), cam?.vel ?? simState?.vel, shutterScale);
   }
 
   // ------------------------------------------------------------------ pack

@@ -14,7 +14,7 @@
 //
 // Bind layout (explicit layouts created by PostPipeline):
 //   @group(0) 0 Frame uniform | 1 linear clamp sampler
-//   @group(1) 0 tSrc 1 tHist 2 tVel 4 tAux 5 tBloom 6 tAdapt (texture_2d<f32>) | 3 tDepth (depth32float)
+//   @group(1) 0 tSrc 1 tHist 2 tVel 4 tAux 5 tBloom 6 tAdapt (texture_2d<f32>) | 3 tDepth (depth32float, REVERSE-Z: 0 = sky, 1 = near)
 // ============================================================================
 
 struct Frame {
@@ -27,7 +27,7 @@ struct Frame {
   probesPilot: array<vec4f, 12>, probesRival: array<vec4f, 12>,
   keyLight: array<vec4f, 2>, capsules: array<vec4f, 28>,
   lensDrops: array<vec4f, 8>, waterfalls: array<vec4f, 4>,
-  archInfo: vec4f, rivalVel: vec4f, spare: array<vec4f, 9>,
+  archInfo: vec4f, rivalVel: vec4f, reserved: array<vec4f, 9>,
 };
 
 @group(0) @binding(0) var<uniform> F: Frame;
@@ -60,9 +60,30 @@ fn projAB() -> vec2f {
   let w1 = max(abs(c1.w), 1e-6);
   return vec2f((c1.z - c0.z) / w1, c0.z / w1);
 }
+// REVERSE-Z contract (render-shaders): depth32float clears to 0 (sky / beyond zFar), 1 = near plane, and
+// F.reserved[0] = (zNear, zFar, reverseZ = 1, skyRGBMRange).  For the finite reverse-Z projection
+//     d = zN * (zF - zv) / (zv * (zF - zN))   <=>   zv = zN * zF / (zN + d * (zF - zN))      (metres along camFwd)
+// d == 1 -> zNear (0.08 m), d == 0 -> zFar.  Sky (d <= SKY_DEPTH_EPS) is reported as 1e6 m so every
+// "nearest" / "foreground" comparison keeps working in metres.  Without the contract flag the A/B pair is
+// recovered from the matrix, so the shaders still work with any other depth convention.
+const SKY_DEPTH_EPS: f32 = 1.0e-6;
+fn revZ() -> bool {
+  let r = F.reserved[0];
+  return r.z > 0.5 && r.x > 0.0 && r.y > r.x;
+}
 fn linD(z: f32, ab: vec2f) -> f32 {
+  if (revZ()) {
+    let r = F.reserved[0];
+    if (z <= SKY_DEPTH_EPS) { return 1.0e6; }
+    return min(r.x * r.y / (r.x + z * (r.y - r.x)), 1.0e6);
+  }
   let d = ab.y / (z - ab.x);
   return select(1.0e6, min(d, 1.0e6), d > 0.0);
+}
+// true open sky (nothing rendered at all)
+fn isSkyZ(z: f32, ab: vec2f) -> bool {
+  if (revZ()) { return z <= SKY_DEPTH_EPS; }
+  return linD(z, ab) > SKY_D;
 }
 fn depthPx(px: vec2i, dims: vec2i) -> f32 {
   return textureLoad(tDepth, clamp(px, vec2i(0), dims - vec2i(1)), 0);
@@ -348,7 +369,7 @@ fn sunScreen() -> vec3f {
 fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) { return 1.0; }   // unknown -> assume open
   let px = vec2i(uv * vec2f(dims));
-  return select(0.0, 1.0, linD(depthPx(px, dims), ab) > SKY_D);
+  return select(0.0, 1.0, isSkyZ(depthPx(px, dims), ab));      // reverse-Z: depth <= 1e-6 -> open sky
 }
 
 @fragment fn adapt(in: VOut) -> @location(0) vec4f {

@@ -12,7 +12,7 @@
 //
 // Bind layout (explicit layouts created by PostPipeline):
 //   @group(0) 0 Frame uniform | 3 shadow comparison sampler | 7 shWide depth tex
-//   @group(1) 0 depth32float  | 1 velocity rgba16f | 2 volQuarter rgba16f | 3 aoHalf r16f
+//   @group(1) 0 depth32float (REVERSE-Z: 0 = sky, 1 = near) | 1 velocity rgba16f | 2 volQuarter rgba16f | 3 aoHalf r16f
 // ============================================================================
 
 struct Frame {
@@ -25,7 +25,7 @@ struct Frame {
   probesPilot: array<vec4f, 12>, probesRival: array<vec4f, 12>,
   keyLight: array<vec4f, 2>, capsules: array<vec4f, 28>,
   lensDrops: array<vec4f, 8>, waterfalls: array<vec4f, 4>,
-  archInfo: vec4f, rivalVel: vec4f, spare: array<vec4f, 9>,
+  archInfo: vec4f, rivalVel: vec4f, reserved: array<vec4f, 9>,
 };
 
 @group(0) @binding(0) var<uniform> F: Frame;
@@ -77,16 +77,37 @@ fn hg(c: f32, g: f32) -> f32 {
   return (1.0 - g2) / (4.0 * PI * pow(max(1.0 + g2 - 2.0 * g * c, 1e-4), 1.5));
 }
 
-// Depth conventions are not assumed: ndcZ = A + B / viewDepth is recovered from the matrix.
+// Depth: reverse-Z contract from F.reserved[0]; fallback = ndcZ = A + B / viewDepth recovered from the matrix.
 fn projAB() -> vec2f {
   let c0 = F.vpNoJitter * vec4f(F.camPos.xyz, 1.0);
   let c1 = F.vpNoJitter * vec4f(F.camPos.xyz + F.camFwd.xyz, 1.0);
   let w1 = max(abs(c1.w), 1e-6);
   return vec2f((c1.z - c0.z) / w1, c0.z / w1);
 }
+// REVERSE-Z contract (render-shaders): depth32float clears to 0 (sky / beyond zFar), 1 = near plane, and
+// F.reserved[0] = (zNear, zFar, reverseZ = 1, skyRGBMRange).  For the finite reverse-Z projection
+//     d = zN * (zF - zv) / (zv * (zF - zN))   <=>   zv = zN * zF / (zN + d * (zF - zN))      (metres along camFwd)
+// d == 1 -> zNear (0.08 m), d == 0 -> zFar.  Sky (d <= SKY_DEPTH_EPS) is reported as 1e6 m so every
+// "nearest" / "foreground" comparison keeps working in metres.  Without the contract flag the A/B pair is
+// recovered from the matrix, so the shaders still work with any other depth convention.
+const SKY_DEPTH_EPS: f32 = 1.0e-6;
+fn revZ() -> bool {
+  let r = F.reserved[0];
+  return r.z > 0.5 && r.x > 0.0 && r.y > r.x;
+}
 fn linD(z: f32, ab: vec2f) -> f32 {
+  if (revZ()) {
+    let r = F.reserved[0];
+    if (z <= SKY_DEPTH_EPS) { return 1.0e6; }
+    return min(r.x * r.y / (r.x + z * (r.y - r.x)), 1.0e6);
+  }
   let d = ab.y / (z - ab.x);
   return select(1.0e6, min(d, 1.0e6), d > 0.0);
+}
+// true open sky (nothing rendered at all)
+fn isSkyZ(z: f32, ab: vec2f) -> bool {
+  if (revZ()) { return z <= SKY_DEPTH_EPS; }
+  return linD(z, ab) > SKY_D;
 }
 fn depthAt(px: vec2i, dims: vec2i) -> f32 {
   return textureLoad(tDepth, clamp(px, vec2i(0), dims - vec2i(1)), 0);

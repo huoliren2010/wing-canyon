@@ -14,6 +14,23 @@
 // All WebGPU enum/usage values are written as literals so the module can be syntax-checked / smoke-tested in Node.
 
 export const PARTICLE_STRIDE_BYTES = 48;
+
+// ---- Depth contract with render-shaders (WingRenderer): the main camera is finite REVERSE-Z.
+//   depth32float clears to 0 (sky), compare 'greater', 1.0 = near plane, F.reserved[0] = (zNear, zFar, 1, skyRGBMRange).
+//   fx.wgsl / post.wgsl linearise through that uniform:  zv = zN*zF / (zN + d*(zF - zN))  (metres along camFwd).
+export const DEPTH_CONTRACT = Object.freeze({ zNear: 0.08, zFar: 16000, reverseZ: true, reservedOffsetFloats: 476, skyEps: 1e-6 });
+export function linearizeReverseZ(d, zNear = DEPTH_CONTRACT.zNear, zFar = DEPTH_CONTRACT.zFar) {
+  return d <= DEPTH_CONTRACT.skyEps ? Infinity : (zNear * zFar) / (zNear + d * (zFar - zNear));
+}
+export function encodeReverseZ(zv, zNear = DEPTH_CONTRACT.zNear, zFar = DEPTH_CONTRACT.zFar) {
+  return (zNear * (zFar - zv)) / (zv * (zFar - zNear));
+}
+// Writes F.reserved[0] into a Float32Array view of the 512-float Frame (what WingRenderer does itself).
+export function writeDepthContract(frameFloats, zNear = DEPTH_CONTRACT.zNear, zFar = DEPTH_CONTRACT.zFar, skyRGBMRange = 0) {
+  const o = DEPTH_CONTRACT.reservedOffsetFloats;
+  frameFloats[o] = zNear; frameFloats[o + 1] = zFar; frameFloats[o + 2] = 1; frameFloats[o + 3] = skyRGBMRange;
+  return frameFloats;
+}
 const V = 1, FR = 2;                       // GPUShaderStage.VERTEX / FRAGMENT
 const U_COPY_DST = 0x02, U_TEX = 0x04, U_RT = 0x10;   // GPUTextureUsage
 const B_COPY_DST = 0x08, B_VERTEX = 0x20;             // GPUBufferUsage
