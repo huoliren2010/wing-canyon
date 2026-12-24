@@ -122,15 +122,17 @@ function tightenChaseCamera(baseCam, view) {
   const rightRaw = vCross3(dir, sky);
   const rightH = vNorm3(rightRaw, [1, 0, 0]);
   const dist = 3.35 + 0.32 * clamp((airspeed - 40) / 45, 0, 1); // 3.35..3.67m behind
-  const height = 0.24;
+  const climbT = clamp(dir[2] / 0.40, 0, 1);
+  const height = 0.24 + 0.72 * climbT;
   const shoulder = 0.26;
   const pos = [
     p[0] - dir[0] * dist + rightH[0] * shoulder,
     p[1] - dir[1] * dist + rightH[1] * shoulder,
     p[2] - dir[2] * dist + height,
   ];
-  // Horizon-revealing low-sun action-cam look target: puts pilot in lower-center third & opens 40% sky/mountain vista!
-  const look = [p[0] + dir[0] * 9.6, p[1] + dir[1] * 9.6, p[2] + dir[2] * 9.6 + 1.82];
+  // Horizon-revealing low-sun action-cam look target; tempers vertical pitch during steep thermal climbs so canyon & sun stay framed
+  const lookLift = 1.82 - 2.65 * climbT;
+  const look = [p[0] + dir[0] * 9.6, p[1] + dir[1] * 9.6, p[2] + dir[2] * 9.6 + lookLift];
   const fwd = vNorm3([look[0] - pos[0], look[1] - pos[1], look[2] - pos[2]], dir);
   const pm = view?.pilotMat;
   const upHint = pm && pm.length >= 11 ? vNorm3([sky[0] + pm[8] * 0.16, sky[1] + pm[9] * 0.16, sky[2] + pm[10] * 0.16], sky) : sky;
@@ -313,6 +315,8 @@ async function boot() {
   const offscreenMode = params.get('off') === '1';
   const offState = offscreenMode ? installOffscreenSwapchain(canvas) : null;
   const pausedParam = params.get('paused') === '1';
+  const thermalParam = params.get('thermal');
+  const menuParam = params.get('menu');
   const autoStart = params.has('autostart') && params.get('autostart') !== '0';
   const targetSRaw = params.get('s');
   const targetS = targetSRaw !== null && targetSRaw !== '' ? Number(targetSRaw) : NaN;
@@ -396,19 +400,187 @@ async function boot() {
   const sound = new WingSound({ baseUrl: url('assets/audio/') });
   const clip = new ClipRecorder(canvas, { audioStream: () => sound.stream(), fps: 60 });
   const orbit = new OrbitCam(canvas);
-  let director = false, debugMode = 0, exposureLock = 1, slowMo = false, drs = 1, switching = false;
-  let showGhost = true;
+  const SETTINGS_KEY = 'wing_canyon_settings_v1';
+  const loadSavedSettings = () => {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      return {};
+    }
+  };
+  const saved = loadSavedSettings();
+  const settings = {
+    thermal: thermalParam !== null ? thermalParam === '1' : Boolean(saved.thermal ?? false),
+    autoLoop: Boolean(saved.autoLoop ?? false),
+    pointerGlide: Boolean(saved.pointerGlide ?? false),
+    showGhost: saved.showGhost !== undefined ? Boolean(saved.showGhost) : true,
+    drsMode: ['auto', 'native', 'perf'].includes(saved.drsMode) ? saved.drsMode : 'auto',
+    muted: Boolean(saved.muted ?? false),
+    volume: Number.isFinite(saved.volume) ? clamp(saved.volume, 0, 1) : 0.88,
+  };
+  const saveSettings = () => {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {}
+  };
+
+  sound.volume = settings.volume;
+  sound.muted = settings.muted;
+
+  let director = false, debugMode = 0, exposureLock = 1, slowMo = false, drs = settings.drsMode === 'perf' ? 0.75 : 1, switching = false;
+  let showGhost = settings.showGhost;
   let frozenPaused = pausedParam;
+  let menuPaused = menuParam === 'settings' || menuParam === 'guide';
+  let menuTab = menuParam === 'guide' ? 'guide' : 'settings';
+  let autoLoopTimer = 0;
   let renderedFrames = 0;
   let lastCam = null;
 
-  const runsForHud = () => ['fjord', 'storm'].map((id) => ({ id, title: RUN_CONFIGS[id].title, subtitle: RUN_CONFIGS[id].subtitle, unlocked: progress.isUnlocked(id) }));
+  const runsForHud = () => ['fjord', 'storm'].map((id) => ({
+    id,
+    title: RUN_CONFIGS[id].title,
+    subtitle: RUN_CONFIGS[id].subtitle,
+    unlocked: settings.thermal || progress.isUnlocked(id),
+  }));
+
+  function syncHudSettings() {
+    hud.syncSettings({
+      thermal: settings.thermal,
+      autoLoop: settings.autoLoop,
+      autopilot: sim ? sim.autopilot : true,
+      pointerGlide: settings.pointerGlide,
+      showGhost,
+      muted: sound.muted,
+      volume: sound.volume,
+      camMode: sim ? sim.mode : initialCamMode,
+      drsMode: settings.drsMode,
+      altitude: view?.pos?.[2] ?? 0,
+      airspeed: view?.airspeed ?? 0,
+      crashed: view?.crashed ?? false,
+    });
+  }
+
+  function setMenuPaused(next, tab = null) {
+    menuPaused = Boolean(next);
+    if (tab) menuTab = tab;
+    controls?.clearHeld?.();
+    sound.setPaused?.(menuPaused);
+    hud.setMenu(menuPaused, {
+      tab: menuTab,
+      thermal: settings.thermal,
+      autoLoop: settings.autoLoop,
+      autopilot: sim ? sim.autopilot : true,
+      pointerGlide: settings.pointerGlide,
+      showGhost,
+      muted: sound.muted,
+      volume: sound.volume,
+      camMode: sim ? sim.mode : initialCamMode,
+      drsMode: settings.drsMode,
+      altitude: view?.pos?.[2] ?? 0,
+      airspeed: view?.airspeed ?? 0,
+      crashed: view?.crashed ?? false,
+    });
+    if (!menuPaused) canvas.focus?.();
+    return menuPaused;
+  }
+
+  function setThermal(next, announce = true) {
+    settings.thermal = Boolean(next);
+    saveSettings();
+    if (sim) {
+      view = sim.setThermal(settings.thermal);
+      if (settings.thermal) {
+        finishedHandled = false;
+        crashShown = false;
+        autoLoopTimer = 0;
+      }
+    }
+    hud.setRuns(runsForHud(), runId);
+    syncHudSettings();
+    if (announce) {
+      hud.toast(
+        settings.thermal ? '🔥 上升热气流 · 无限巡航已开启' : '🏁 已切回峡湾竞速模式',
+        settings.thermal ? '按 S/↓ 拉起机头 · 按住 E 强力爬升重返高空' : '击败 Soren · 终点低空开伞着陆',
+        2600,
+      );
+    }
+    return settings.thermal;
+  }
+
+  function recoverMidAir(closeMenu = false) {
+    if (!sim) return;
+    view = sim.recoverMidAir();
+    crashShown = false;
+    finishedHandled = false;
+    autoLoopTimer = 0;
+    fx.reset();
+    cinema.reset();
+    lastCam = cinema.enhanceCamera(tightenChaseCamera(view.camera, view), view, track, 0);
+    renderer.prev = null;
+    if (closeMenu && menuPaused) setMenuPaused(false);
+    syncHudSettings();
+    hud.toast('🚀 已恢复高空飞行姿态', settings.thermal ? 'S 拉起 / E 助推继续爬升' : '随时按 T 开启热气流无限飞', 2000);
+  }
+
   const hud = new HudTelemetry($('wc-hud-root') || document.body, {
     onRunSelect: (id) => switchRun(id),
-    onCamera: (m) => { if (!director) { controls.setCamMode?.(m, false); sim.setCamMode(m); cinema.reset(); } },
+    onCamera: (m) => { if (!director) { controls.setCamMode?.(m, false); sim.setCamMode(m); cinema.reset(); syncHudSettings(); } },
     onDebugMode: (m) => setDebugMode(m),
     onCopyCapsule: () => copyCapsule(),
     onDirector: () => toggleDirector(),
+    onTogglePause: () => setMenuPaused(!menuPaused),
+    onOpenMenu: (tab) => setMenuPaused(true, tab || 'guide'),
+    onResume: () => setMenuPaused(false),
+    onRestart: () => { restart(); if (menuPaused) setMenuPaused(false); },
+    onRecover: (closeMenu) => recoverMidAir(Boolean(closeMenu)),
+    onToggleThermal: () => setThermal(!settings.thermal, true),
+    onToggleAutoLoop: () => {
+      settings.autoLoop = !settings.autoLoop;
+      saveSettings();
+      syncHudSettings();
+      hud.toast(settings.autoLoop ? '🔁 自动循环重飞已开启' : '自动循环重飞已关闭', '', 1400);
+    },
+    onToggleAutopilot: () => {
+      if (!sim) return;
+      sim.autopilot = !sim.autopilot;
+      if (sim.autopilot && (view.crashed || view.finished)) restart(true);
+      else view = sim.view();
+      syncHudSettings();
+      hud.toast(sim.autopilot ? '🤖 AI 自动领航已开启' : '手动操控已激活', sim.autopilot ? '任意方向键可随时接管' : 'WASD / 鼠标控制航向', 1600);
+    },
+    onToggleGlide: () => {
+      settings.pointerGlide = controls.togglePointerGlide();
+      saveSettings();
+      syncHudSettings();
+    },
+    onToggleGhost: () => {
+      showGhost = !showGhost;
+      settings.showGhost = showGhost;
+      saveSettings();
+      syncHudSettings();
+      hud.toast(showGhost ? 'Ghost visible' : 'Ghost hidden', 'G to toggle', 900);
+    },
+    onToggleMute: () => {
+      settings.muted = sound.toggleMute();
+      saveSettings();
+      syncHudSettings();
+    },
+    onVolume: (v) => {
+      settings.volume = clamp(v, 0, 1);
+      sound.setVolume(settings.volume);
+      if (settings.volume > 0 && sound.muted) {
+        sound.setMuted(false);
+        settings.muted = false;
+      }
+      saveSettings();
+      syncHudSettings();
+    },
+    onDrsMode: (mode) => {
+      if (!['auto', 'native', 'perf'].includes(mode)) return;
+      settings.drsMode = mode;
+      drs = mode === 'perf' ? 0.75 : 1;
+      saveSettings();
+      syncHudSettings();
+    },
   });
 
   const skipOpenCam = params.get('noopen') === '1';
@@ -438,25 +610,31 @@ async function boot() {
     track = createTrack(id);
     sim = new FlightSim(track, pilot.meta, seed);
     sim.setCamMode(camMode);
+    if (settings.thermal) sim.setThermal(true);
     scorer = new ProximityScorer(track);
     ghostRec = new GhostRecorder();
     ghost = progress.ghost(track);
     fx.reset();
     cinema.reset();
     sound.setTrack?.(track);
-    finishedHandled = false; crashShown = false; seenBonus = 0;
+    finishedHandled = false; crashShown = false; seenBonus = 0; autoLoopTimer = 0;
     view = sim.view();
     if (Number.isFinite(sJump)) fastForwardToS(sJump);
     else lastCam = cinema.enhanceCamera(tightenChaseCamera(view.camera, view), view, track, 0);
     hud.setRuns(runsForHud(), id);
+    syncHudSettings();
   }
   setupRun(runId, initialCamMode, targetS);
 
-  const controls = new FlightControls({ target: canvas, window, initialCamMode });
+  const controls = new FlightControls({ target: canvas, window, initialCamMode, pointerGlide: settings.pointerGlide });
+  if (menuPaused) setMenuPaused(true, menuTab);
 
   async function switchRun(id) {
     if (id === runId || switching || !RUN_CONFIGS[id]) return;
-    if (!progress.isUnlocked(id)) { hud.toast(`${RUN_CONFIGS[id].title} is locked`, 'Beat Soren on Low-Sun Fjord'); return; }
+    if (!settings.thermal && !progress.isUnlocked(id)) {
+      hud.toast(`${RUN_CONFIGS[id].title} 尚未解锁`, '竞速击败 Soren 或按 T 开启热气流无限飞即可畅游');
+      return;
+    }
     switching = true;
     hud.toast(RUN_CONFIGS[id].title, 'Loading run');
     try {
@@ -487,13 +665,17 @@ async function boot() {
     switching = false;
   }
 
-  function restart() {
+  function restart(forceAutopilot = null) {
     frozenPaused = false;
-    view = sim.reset({ camMode: sim.mode });
+    autoLoopTimer = 0;
+    const useAuto = typeof forceAutopilot === 'boolean' ? forceAutopilot : true;
+    view = sim.reset({ camMode: sim.mode, autopilot: useAuto, thermal: settings.thermal });
     scorer.reset(); ghostRec.reset(); fx.reset(); cinema.reset();
     ghost = progress.ghost(track);
     finishedHandled = false; crashShown = false; seenBonus = 0;
     lastCam = cinema.enhanceCamera(tightenChaseCamera(view.camera, view), view, track, 0);
+    renderer.prev = null;
+    syncHudSettings();
   }
 
   function setDebugMode(m) {
@@ -552,6 +734,9 @@ async function boot() {
       hud.toast(on ? 'Recording clip' : 'Clip saved', on ? 'V/R to stop' : clip.extension.toUpperCase(), 1400);
     } else if (e.code === 'KeyG') {
       showGhost = !showGhost;
+      settings.showGhost = showGhost;
+      saveSettings();
+      syncHudSettings();
       hud.toast(showGhost ? 'Ghost visible' : 'Ghost hidden', 'G to toggle', 900);
     }
   });
@@ -571,7 +756,10 @@ async function boot() {
       seenBonus = scorer.bonuses.length;
       hud.toast(b.name, `+${b.points.toLocaleString('en-US')}`);
     }
-    if (view.crashed && !crashShown) { crashShown = true; hud.toast('Impact', 'Enter to restart', 3200); }
+    if (view.crashed && !crashShown) {
+      crashShown = true;
+      hud.toast('撞击岩壁 · Impact', '按 B 原地高空复飞 · Enter 山顶重开', 3400);
+    }
     if (view.finished && !finishedHandled) {
       finishedHandled = true;
       const pb = progress.record(view, scorer.score, ghostRec);
@@ -590,36 +778,51 @@ async function boot() {
 
     const input = controls.sample(realDt);
     for (const a of controls.consumeActions()) {
-      if (a.type === 'camera') { if (director) controls.setCamMode?.(sim.mode, false); else { sim.setCamMode(a.value); cinema.reset(); } }
+      if (a.type === 'camera') { if (director) controls.setCamMode?.(sim.mode, false); else { sim.setCamMode(a.value); cinema.reset(); syncHudSettings(); } }
       else if (a.type === 'record') { const on = clip.toggle(runId); hud.toast(on ? 'Recording clip' : 'Clip saved', on ? 'V/R to stop' : clip.extension.toUpperCase(), 1400); }
-      else if (a.type === 'mute') sound.toggleMute?.();
-      else if (a.type === 'restart') restart();
+      else if (a.type === 'mute') { settings.muted = sound.toggleMute?.() ?? false; saveSettings(); syncHudSettings(); }
+      else if (a.type === 'restart') { restart(); if (menuPaused) setMenuPaused(false); }
       else if (a.type === 'freeze') toggleDirector();
-      else if (a.type === 'bulletTime') hud.toast(a.value ? 'Slow-mo' : 'Real time', '', 900);
+      else if (a.type === 'bulletTime') hud.toast(a.value?.enabled ? 'Slow-mo 0.28×' : 'Real time', '', 900);
+      else if (a.type === 'pause') { if (director) toggleDirector(); else setMenuPaused(!menuPaused); }
+      else if (a.type === 'help') { if (menuPaused && menuTab === 'guide') setMenuPaused(false); else setMenuPaused(true, 'guide'); }
+      else if (a.type === 'thermal') setThermal(!settings.thermal, true);
+      else if (a.type === 'recover') recoverMidAir(true);
     }
     const timeScale = Number.isFinite(input.timeScale) ? input.timeScale : 1;
     slowMo = timeScale < 0.999;
-    const simDt = director || frozenPaused || document.hidden ? 0 : realDt * timeScale;
-    if (simDt > 0) view = sim.step(simDt, input);
+    const isPaused = director || frozenPaused || menuPaused;
+    const simDt = isPaused || document.hidden ? 0 : realDt * timeScale;
+    if (simDt > 0) {
+      const stepInput = controls.boost > 0 ? { ...input, boost: controls.boost } : input;
+      view = sim.step(simDt, stepInput);
+    }
     gameplay(simDt);
+
+    if (!isPaused && settings.autoLoop && !settings.thermal && (view.crashed || view.finished)) {
+      autoLoopTimer += realDt;
+      if (autoLoopTimer >= 2.5) restart();
+    } else {
+      autoLoopTimer = 0;
+    }
 
     let cam = view.camera;
     if (director) {
       cam = orbit.camera(view.pos);
-    } else if (frozenPaused && lastCam) {
+    } else if ((frozenPaused || menuPaused) && lastCam) {
       cam = lastCam;
     } else {
       const baseCam = tightenChaseCamera(cam, view);
-      cam = cinema.enhanceCamera(baseCam, view, track, frozenPaused ? 0 : (simDt || realDt));
+      cam = cinema.enhanceCamera(baseCam, view, track, isPaused ? 0 : (simDt || realDt));
       lastCam = cam;
     }
 
     if (simDt > 0) fx.step(simDt, view, track);
-    const shutter = frozenPaused || debugMode === 5 ? 0 : slowMo ? 0.3 : 0.5;
-    const fxPack = debugMode === 6 ? EMPTY_FX : fx.pack(cam.pos, frozenPaused ? [0, 0, 0] : cam.vel, shutter);
+    const shutter = isPaused || debugMode === 5 ? 0 : slowMo ? 0.3 : 0.5;
+    const fxPack = debugMode === 6 ? EMPTY_FX : fx.pack(cam.pos, isPaused ? [0, 0, 0] : cam.vel, shutter);
     const R = view.rival;
     const simState = {
-      time: view.t, dt: frozenPaused ? 0 : Math.max(simDt, 1e-4),
+      time: view.t, dt: isPaused ? 0 : Math.max(simDt, 1e-4),
       camera: { pos: cam.pos, fwd: cam.fwd, up: cam.up, fovY: cam.fovYRad ?? cam.fovY ?? 0.95 },
       pilot: {
         pos: view.pos, mat: view.pilotMat, vel: view.vel, airspeed: view.airspeed, aoa: view.aoa, gLoad: view.gLoad,
@@ -646,15 +849,20 @@ async function boot() {
 
     frameMs += (realDt * 1000 - frameMs) * 0.08;
     drsClock += realDt;
-    if (drsClock > 0.5 && !director && !offscreenMode && renderer.post?.recommendRenderScale) {
+    if (settings.drsMode === 'native') {
+      drs = 1;
+    } else if (settings.drsMode === 'perf') {
+      drs = 0.75;
+    } else if (drsClock > 0.5 && !director && !menuPaused && !offscreenMode && renderer.post?.recommendRenderScale) {
       drsClock = 0;
       drs = clamp(renderer.post.recommendRenderScale(frameMs, drs) || drs, 0.5, 1);
     }
     hud.update({
-      airspeed: view.airspeed, altitude: view.pos[2], glide: view.glideRatio, wallProx: view.wallProx,
+      airspeed: view.airspeed, altitude: view.pos[2], verticalSpeed: view.verticalSpeed, glide: view.glideRatio, wallProx: view.wallProx,
       combo: scorer.multiplier, intensity: scorer.intensity, score: scorer.score,
       rivalGap: R?.gapSeconds, ghostDelta: showGhost && ghost ? ghost.splitDelta(view.t, view.s) : null, hasGhost: showGhost && !!ghost,
       camMode: sim.mode, slowMo, recording: clip.recording, recSeconds: clip.elapsed, muted: !!sound.muted, autopilot: view.autopilot,
+      thermal: view.thermal, thermalBoost: view.thermalBoost, crashed: view.crashed, finished: view.finished,
     });
     hudClock += realDt;
     if (director && hudClock > 0.2) {
@@ -664,8 +872,9 @@ async function boot() {
   }
 
   window.wingCanyon = {
-    renderer, hud, clip, sound, cinema, controls, manifest: man,
+    renderer, hud, clip, sound, cinema, controls, manifest: man, settings,
     loadCapsule, buildCapsule, switchRun, setDebugMode, toggleDirector,
+    setThermal, setMenuPaused, recoverMidAir, restart,
     captureFrameDataUrl: (mime = 'image/jpeg', quality = 0.92) => (
       offState ? captureOffscreenDataUrl(offState, mime, quality) : Promise.resolve(canvas.toDataURL(mime, quality))
     ),

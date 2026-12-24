@@ -454,3 +454,45 @@ test('FlightControls: keyboard, bullet-time 0.28x, actions, pointer curve & game
 
   ctrl.dispose();
 });
+
+
+test('FlightControls & CinemaDirector: Thermal & Pause actions, KeyE boost, and 360 return skip-opening', () => {
+  const win = new FakeTarget();
+  const canvas = new FakeTarget();
+  const fired = [];
+  const ctrl = new FlightControls({
+    target: canvas,
+    window: win,
+    getGamepads: () => [],
+    onAction: (t) => fired.push(t),
+  });
+
+  // KeyE activates boost while preserving exact sample() key contract
+  win.emit('keydown', { code: 'KeyE' });
+  const sBoost = ctrl.sample(1 / 60);
+  assert.deepEqual(Object.keys(sBoost).sort(), ['active', 'flare', 'pitch', 'roll', 'timeScale', 'tuck']);
+  assert.equal(ctrl.boost, 1);
+  assert.equal(sBoost.active, true);
+  ctrl.clearHeld();
+  assert.equal(ctrl.boost, 0);
+  assert.equal(ctrl.sample(1 / 60).active, false);
+
+  // Escape works even when a modal BUTTON has focus
+  win.emit('keydown', { code: 'Escape', target: { tagName: 'BUTTON' } });
+  win.emit('keydown', { code: 'KeyT' });
+  win.emit('keydown', { code: 'KeyB' });
+  win.emit('keydown', { code: 'KeyH' });
+  for (const act of ['pause', 'thermal', 'recover', 'help']) {
+    assert.ok(fired.includes(act), `expected action ${act}`);
+  }
+  ctrl.dispose();
+
+  // CinemaDirector skips front-facing launch reveal when thermal=true at s < 110m
+  const track = createTrack('fjord');
+  const dir = new CinemaDirector();
+  const st = makeSimState(track, 45, 25.0, { mode: 0 });
+  st.simState.thermal = true;
+  const cam = dir.enhanceCamera(st.baseCamera, st.simState, track, 1 / 60);
+  assert.equal(dir.openingWeight, 0);
+  assertOrthonormalRightHanded(cam, 'thermal-near-launch');
+});

@@ -189,7 +189,9 @@ export function advancePilot(p, track, input, hit) {
   p.sideslip = Math.asin(clamp(body[0] / speed, -1, 1));
   p.q = 0.5 * density(p.pos[2]) * speed ** 2;
   const tuck = +input.tuck || 0,
-    flare = +input.flare || 0;
+    flare = +input.flare || 0,
+    thermal = Boolean(input.thermal) && !p.rival,
+    boost = thermal ? clamp(+input.boost || 0, 0, 1) : 0;
   const { cl, cd } = polar(p.aoa, tuck, input.brake ?? flare);
   const lift = unit(cross(right, dir));
   // Compressible cells spill air above trim, increasing profile drag in a dive.
@@ -197,17 +199,60 @@ export function advancePilot(p, track, input, hit) {
   const force = add(add(mul(lift, cl), dir, -cd - spill), right, -0.25 * p.sideslip);
   let a = mul(force, (p.q * AREA) / MASS);
   a[2] -= G;
-  if (p.s >= track.deployS || input.deploy || (flare && p.pos[2] < 350)) p.opening = true;
+  if (thermal && !input.deploy) {
+    p.opening = false;
+    if (p.canopyDeploy > 0) p.canopyDeploy = max(0, p.canopyDeploy - STEP * 2.2);
+  } else if (p.s >= track.deployS || input.deploy || (flare && p.pos[2] < 350)) {
+    p.opening = true;
+  }
   if (p.opening) {
     p.canopyDeploy = min(1, p.canopyDeploy + STEP / 1.4);
     const blend = smooth(0, 0.25, p.canopyDeploy);
     a = add(mul(a, 1 - blend), canopy(p, track, input), blend);
   } else {
+    if (thermal) {
+      const pitchCmd = clamp(+(input.pitch || 0), -1, 1);
+      const pullUp = max(0, pitchCmd);
+      const pushDown = max(0, -pitchCmd);
+      const ceilFade = 1 - smooth(2150, 2550, p.pos[2]);
+      const climbCmd = clamp(pullUp * 0.95 + boost * 1.05, 0, 1.45) * (1 - 0.65 * tuck) * (1 - 0.75 * flare) * ceilFade;
+      const diveCmd = clamp(pushDown + 0.85 * tuck, 0, 1.4);
+      const targetHSpd = tuck > 0.08
+        ? mix(58, 76, tuck)
+        : flare > 0.08
+          ? mix(55, 39, flare)
+          : 57 + 9 * boost + 2 * pullUp;
+      const hSpeed = hypot(p.vel[0], p.vel[1]);
+      const hFwd = [sin(p.yaw), cos(p.yaw), 0];
+      const hThrust = clamp((targetHSpd - hSpeed) * 2.2 + 4.6 + 7.5 * boost, -4, 26);
+      a = add(a, hFwd, hThrust);
+      // Ground/water thermal cushion keeps low wave-skimming & ridge soaring smooth
+      const cushion = 8.5 * (1 - smooth(3, 24, hit.dist)) * (1 - 0.7 * tuck);
+      if (diveCmd > 0.06 && climbCmd < 0.06) {
+        a[2] += cushion * 0.4;
+      } else {
+        const sunLift = max(0, dot([hit.nx, hit.ny, hit.nz], track.sunDir)) * (1 - smooth(8, 65, hit.dist));
+        const rawVz = (1.1 + 2.4 * sunLift + 18.0 * climbCmd) * ceilFade;
+        const targetVz = min(rawVz, 0.44 * max(46, hSpeed));
+        const vzGain = climbCmd > 0.05 ? 2.6 : 1.45;
+        a[2] += clamp((targetVz - p.vel[2]) * vzGain, -6.5, 23.0) + cushion;
+      }
+      // Soft 13.6 km arena boundary wind gently guides pilot back toward fjord vista
+      const dxFar = p.pos[0],
+        dyFar = p.pos[1] - 2100,
+        rFar = hypot(dxFar, dyFar);
+      if (rFar > 6800) {
+        const pullBack = min(18, (rFar - 6800) * 0.015);
+        a[0] -= (dxFar / rFar) * pullBack;
+        a[1] -= (dyFar / rFar) * pullBack;
+      }
+    }
     // Damped roll, pitch and coordinated yaw servos. Resolve the desired
     // attack about the banked lateral axis instead of pitching in world Z.
     const bank = input.bank ?? (input.roll || 0) * 1.12;
     const alpha = input.alpha ?? (13 + 7 * (input.pitch || 0) - 13 * tuck + 22 * flare) * RAD;
-    const pitch = atan2(v[2], hypot(v[0], v[1])) + alpha * cos(p.bank);
+    const rawPitch = atan2(v[2], hypot(v[0], v[1])) + alpha * cos(p.bank);
+    const pitch = thermal ? clamp(rawPitch, -0.92, 0.58) : rawPitch;
     const yaw = atan2(v[0], v[1]) + (alpha * sin(p.bank)) / max(0.55, cos(p.pitch));
     const rollGain = clamp((p.q * AREA * SPAN) / 42, 30, 160);
     p.rollRate += STEP * (rollGain * (bank - p.bank) - 1.85 * Math.sqrt(rollGain) * p.rollRate);
@@ -228,7 +273,7 @@ export function advancePilot(p, track, input, hit) {
   p.u = su.u;
   p.wallProx = hit.dist;
   p.proximityScore += STEP * speed * (1 - smooth(0, 18, hit.dist));
-  if (p.s >= track.finishS && !p.finished) {
+  if (!thermal && p.s >= track.finishS && !p.finished) {
     p.finished = true;
     p.finishTime = p.t;
   }

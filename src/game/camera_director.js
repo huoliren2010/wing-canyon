@@ -635,7 +635,8 @@ export class CinemaDirector {
       this._wakeEnergy = 0;
       if (mode === 0) {
         const framed = this._frameChase(baseCam, simState, pilotPos, track, safeDt, resetTracking);
-        out = this._computeOpeningCamera(framed, pilotPos, s, track) ?? framed;
+        const skipOpening = Boolean(simState?.thermal) || (Number.isFinite(simState?.t) && simState.t > 6.5);
+        out = skipOpening ? ((this._openingWeight = 0), framed) : (this._computeOpeningCamera(framed, pilotPos, s, track) ?? framed);
       } else {
         this._openingWeight = 0;
         out = baseCam;

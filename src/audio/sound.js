@@ -211,6 +211,7 @@ export class WingSound {
     this.ctx = null;
     this.ready = false;
     this.muted = false;
+    this.paused = false;
     this.volume = options.volume ?? 0.88;
     this.buffers = new Map();
     this.fallback = null;
@@ -472,11 +473,21 @@ export class WingSound {
     return this._mediaDest ? this._mediaDest.stream : null;
   }
 
+  setPaused(paused) {
+    this.paused = !!paused;
+    if (this.ctx && this.nodes.masterGain) {
+      const now = this.ctx.currentTime;
+      const target = this.muted || this.paused ? 0 : this.volume;
+      this.nodes.masterGain.gain.setTargetAtTime(target, now, 0.035);
+    }
+  }
+
   setMuted(muted) {
     this.muted = !!muted;
     if (this.ctx && this.nodes.masterGain) {
       const now = this.ctx.currentTime;
-      this.nodes.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, now, 0.03);
+      const target = this.muted || this.paused ? 0 : this.volume;
+      this.nodes.masterGain.gain.setTargetAtTime(target, now, 0.03);
     }
   }
 
@@ -487,7 +498,7 @@ export class WingSound {
 
   setVolume(v) {
     this.volume = clamp(v, 0, 1.2);
-    if (!this.muted && this.ctx && this.nodes.masterGain) {
+    if (!this.muted && !this.paused && this.ctx && this.nodes.masterGain) {
       this.nodes.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.04);
     }
   }
@@ -553,7 +564,7 @@ export class WingSound {
   }
 
   update(simState, dt = 1 / 60) {
-    if (!this.ready || !this.ctx || !simState) return;
+    if (!this.ready || !this.ctx || !simState || this.paused) return;
     this._simTime += dt;
     if (this.ctx.state !== 'running') return;
 
@@ -582,8 +593,9 @@ export class WingSound {
       this.triggerImpact(ev.kind || 'granite', ev.intensity, ev.pan || 0);
     }
 
-    // 2. Dual-layer airspeed wind (v^2 sub-bass rumble + v^3 high-velocity shear)
-    const vNorm = clamp(airspeed / 62.0, 0.0, 1.55); // 62 m/s ~= 223 km/h
+    // 2. Dual-layer airspeed wind (v^2 sub-bass rumble + v^3 high-velocity shear + thermal updraft lift)
+    const thermalRush = simState.thermal ? clamp(((simState.thermalBoost || 0) * 0.14) + Math.max(0, (simState.verticalSpeed || 0) - 4) * 0.008, 0, 0.22) : 0;
+    const vNorm = clamp(airspeed / 62.0 + thermalRush, 0.0, 1.62); // 62 m/s ~= 223 km/h
     const canopyAtten = 1.0 - 0.72 * clamp(canopyFrac, 0, 1);
     const crashAtten = crashed ? 0.18 : 1.0;
 

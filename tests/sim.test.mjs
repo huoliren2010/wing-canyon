@@ -247,3 +247,35 @@ test('public autopilot controls and packed metadata', () => {
   assert.equal(sim.rig.joints[6][2], joints[20]);
   finite(frame);
 });
+
+
+test('Thermal Free-Flight climbs back to high altitude, stows canopy, bypasses finishS, and recovers mid-air', () => {
+  const track = createTrack('fjord');
+  const sim = new FlightSim(track);
+  sim.reset({ s: 3550, autopilot: false });
+  // Trigger normal low-altitude canopy opening first
+  let v = sim.step(0.25, { flare: 1 });
+  assert.ok(v.canopyDeploy > 0, 'canopy starts deploying in race mode');
+
+  // Enable Thermal Free-Flight: canopy stows immediately, climb + boost gains >240m altitude and passes finishS without freezing
+  v = sim.setThermal(true);
+  assert.equal(v.thermal, true);
+  assert.equal(v.canopyDeploy, 0);
+  const startZ = v.pos[2];
+  for (let i = 0; i < 900; i++) {
+    v = sim.step(1 / 60, { pitch: 1, boost: 1, active: true });
+  }
+  assert.ok(v.pos[2] > startZ + 240, `expected >240m thermal climb, got ${v.pos[2] - startZ}m`);
+  assert.ok(v.verticalSpeed > 12, `expected strong positive climb rate, got ${v.verticalSpeed}`);
+  assert.ok(v.airspeed > 55, `expected sustained cruise airspeed, got ${v.airspeed}`);
+  assert.ok(v.pos[1] > track.finishS + 250 && v.s >= track.finishS, `expected free flight past finishS (${track.finishS}), got y=${v.pos[1]} s=${v.s}`);
+  assert.equal(v.finished, false, 'Thermal Free-Flight must not freeze at finishS');
+  assert.equal(v.canopyDeploy, 0, 'Thermal Free-Flight suppresses auto-canopy');
+  finite(v);
+
+  // Crash recovery restores safe airborne flight
+  sim.player.crashed = true;
+  v = sim.recoverMidAir();
+  assert.equal(v.crashed, false);
+  assert.ok(v.airspeed >= 55 && v.wallProx >= 20);
+});

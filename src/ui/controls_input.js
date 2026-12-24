@@ -71,6 +71,10 @@ export class FlightControls {
       restart: options.onRestart ?? null,
       freeze: options.onFreeze ?? null,
       bulletTime: options.onBulletTime ?? null,
+      pause: options.onPause ?? null,
+      thermal: options.onThermal ?? null,
+      recover: options.onRecover ?? null,
+      help: options.onHelp ?? null,
       action: options.onAction ?? null,
     };
 
@@ -102,6 +106,7 @@ export class FlightControls {
     this._win = null;
     this._listeners = null;
 
+    this.boost = 0;
     this.last = { pitch: 0, roll: 0, tuck: 0, flare: 0, active: false, timeScale: 1.0 };
 
     if (options.target) {
@@ -175,7 +180,19 @@ export class FlightControls {
     this._pointerPitch = 0;
     this._pointerRoll = 0;
     this._prevGpButtons.clear();
+    this.boost = 0;
     this.last = { pitch: 0, roll: 0, tuck: 0, flare: 0, active: false, timeScale: 1.0 };
+  }
+
+  clearHeld() {
+    this._keys.clear();
+    this._dragging = false;
+    this._dragPointerId = null;
+    this._pointerRawX = 0;
+    this._pointerRawY = 0;
+    this._pointerPitch = 0;
+    this._pointerRoll = 0;
+    this.boost = 0;
   }
 
   _emitAction(type, value = true) {
@@ -185,7 +202,7 @@ export class FlightControls {
 
   _handleKeyDown(e) {
     const code = e?.code || e?.key || '';
-    if (isInteractiveElement(e?.target) && code !== 'Tab' && code !== 'F9') {
+    if (isInteractiveElement(e?.target) && code !== 'Tab' && code !== 'F9' && code !== 'Escape') {
       return;
     }
 
@@ -229,6 +246,18 @@ export class FlightControls {
     } else if (code === 'F9') {
       this._callbacks.freeze?.();
       this._emitAction('freeze');
+    } else if (code === 'Escape' || code === 'KeyP' || code === 'p' || code === 'P') {
+      this._callbacks.pause?.();
+      this._emitAction('pause');
+    } else if (code === 'KeyT' || code === 't' || code === 'T') {
+      this._callbacks.thermal?.();
+      this._emitAction('thermal');
+    } else if (code === 'KeyB' || code === 'b' || code === 'B') {
+      this._callbacks.recover?.();
+      this._emitAction('recover');
+    } else if (code === 'KeyH' || code === 'h' || code === 'H' || (code === 'Slash' && e?.shiftKey) || code === '?') {
+      this._callbacks.help?.();
+      this._emitAction('help');
     }
   }
 
@@ -293,6 +322,7 @@ export class FlightControls {
     this._dragPointerId = null;
     this._pointerRawX = 0;
     this._pointerRawY = 0;
+    this.boost = 0;
     if (this.bulletTimeMode === 'hold') {
       this._bulletTimeTabHeld = false;
       this.setBulletTime(false);
@@ -415,6 +445,7 @@ export class FlightControls {
       Number(this._hasKey('KeyA', 'a', 'A', 'ArrowLeft'));
     const kbTuck = Number(this._hasKey('ShiftLeft', 'ShiftRight', 'Shift'));
     const kbFlare = Number(this._hasKey('Space', ' '));
+    const kbBoost = Number(this._hasKey('KeyE', 'e', 'E'));
 
     // 2. Pointer / Trackpad drag or explicit glide with deadzone + exponential curve + light smoothing
     const pActive = this._dragging || this.pointerGlide;
@@ -439,12 +470,14 @@ export class FlightControls {
     const roll = clamp(kbRoll + this._pointerRoll + gp.roll, -1, 1);
     const tuck = clamp(Math.max(kbTuck, gp.tuck), 0, 1);
     const flare = clamp(Math.max(kbFlare, gp.flare), 0, 1);
+    this.boost = clamp(kbBoost, 0, 1);
 
     const active = Boolean(
       Math.abs(pitch) > 1e-4 ||
       Math.abs(roll) > 1e-4 ||
       tuck > 1e-4 ||
-      flare > 1e-4
+      flare > 1e-4 ||
+      this.boost > 1e-4
     );
 
     const timeScale = this._bulletTime ? this.bulletTimeScale : 1.0;
