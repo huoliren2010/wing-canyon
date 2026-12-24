@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Wing Canyon (风峡翼装) — a WebGPU wingsuit proximity flight through Norwegian fjord canyons.">
+  <title>Wing Canyon · 风峡翼装</title>
+  <style>
+    html,body{margin:0;height:100%;background:#0d0a08;overflow:hidden;overscroll-behavior:none}
+    body{color:#f4ede2;font:500 14px/1.4 "Inter","SF Pro Text","Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+    #wc-canvas{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block;touch-action:none;outline:none;cursor:grab}
+    #wc-canvas:active{cursor:grabbing}
+    #wc-load{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;justify-content:flex-end;padding:clamp(24px,6vw,72px);
+      background:radial-gradient(120% 90% at 70% 20%,#3a2618 0%,#1a120c 45%,#0d0a08 100%);transition:opacity .7s ease}
+    #wc-load.wc-gone{opacity:0;pointer-events:none}
+    #wc-load .k{font-size:11px;letter-spacing:.32em;font-weight:700;opacity:.8}
+    #wc-load h1{margin:10px 0 4px;font:400 clamp(40px,7vw,92px)/.95 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;letter-spacing:-.01em}
+    #wc-load p{margin:0 0 28px;opacity:.66;max-width:46ch}
+    #wc-bar{width:min(520px,80vw);height:2px;background:rgba(244,237,226,.16);border-radius:2px;overflow:hidden}
+    #wc-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#f6c98b,#ff7a3d)}
+    #wc-meta{display:flex;justify-content:space-between;width:min(520px,80vw);margin-top:10px;font-size:12px;opacity:.7;font-variant-numeric:tabular-nums}
+    #wc-start{margin-top:26px;align-self:flex-start;font:600 13px/1 inherit;letter-spacing:.18em;text-transform:uppercase;color:#1b1511;background:#f4ede2;
+      border:0;border-radius:999px;padding:14px 26px;cursor:pointer;opacity:0;transform:translateY(6px);transition:opacity .4s,transform .4s;pointer-events:none}
+    #wc-start.wc-ready{opacity:1;transform:none;pointer-events:auto}
+    #wc-err{display:none;margin-top:18px;max-width:60ch;color:#ffb08a}
+  </style>
+</head>
+<body>
+  <canvas id="wc-canvas" tabindex="0" aria-label="Wing Canyon flight view"></canvas>
+  <div id="wc-hud-root"></div>
+  <section id="wc-load" aria-live="polite">
+    <div class="k">WING CANYON · 风峡翼装</div>
+    <h1>Low-Sun Fjord</h1>
+    <p>Proximity wingsuit flight through ray-traced Norwegian granite. Carve the walls, beat Soren, land the canopy.</p>
+    <div id="wc-bar"><i></i></div>
+    <div id="wc-meta"><span id="wc-phase">Preparing</span><span id="wc-bytes">0.0 / 0.0 MB</span></div>
+    <button id="wc-start" type="button">Click to fly</button>
+    <div id="wc-err" role="alert"></div>
+  </section>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
