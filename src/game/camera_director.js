@@ -298,12 +298,12 @@ export class CinemaDirector {
     // Action-cam cliff-brow vantage placed opposite the low sun (and slightly right-offset + above)
     // so the athlete, launch platform, and diving wingsuit silhouette cleanly into the down-canyon golden sun.
     const rightH = [sp.rx ?? 1, sp.ry ?? 0, 0];
-    const lipOut = vNorm(vAdd(vScale(sunH, -0.88), rightH, 0.42), [-0.35, -0.93, 0]);
-    const openDist = 4.4;
+    const lipOut = vNorm(vAdd(vScale(sunH, -0.94), rightH, -0.26), [-0.35, -0.93, 0]);
+    const openDist = 4.85;
     let openPos = [
       pilotPos[0] + lipOut[0] * openDist,
       pilotPos[1] + lipOut[1] * openDist,
-      pilotPos[2] + 1.35,
+      pilotPos[2] + 0.68,
     ];
     openPos = ensureRockClearance(openPos, track, 2.2);
 
@@ -325,9 +325,9 @@ export class CinemaDirector {
 
     // Look slightly toward pilot + sun rim at launch, gliding smoothly onto baseCamera target
     const openLookTarget = [
-      pilotPos[0] + sunH[0] * 0.45,
-      pilotPos[1] + sunH[1] * 0.45,
-      pilotPos[2] - 0.15,
+      pilotPos[0] + sunH[0] * 2.4 + rightH[0] * 0.55,
+      pilotPos[1] + sunH[1] * 2.4 + rightH[1] * 0.55,
+      pilotPos[2] + 0.35,
     ];
     const baseLookTarget = vAdd(baseCam.pos, baseCam.fwd, max(4.0, vLen(bRel) + 3.0));
     const target = vLerp(openLookTarget, baseLookTarget, w);

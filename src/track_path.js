@@ -115,8 +115,8 @@ export function createTrack(runId = 'fjord') {
   const sunDir = [sin(az) * cos(el), cos(az) * cos(el), sin(el)];
 
   const waterfalls = [
-    { s: 1120, side: -1, uOffset: -58, zTop: 1290, zBot: 995, radius: 18 },
-    { s: 2580, side: 1, uOffset: 76, zTop: 760, zBot: 15, radius: 24 }
+    { s: 1120, side: -1, uOffset: -46, zTop: 1145, zBot: 946, radius: 20 },
+    { s: 2580, side: 1, uOffset: 72, zTop: 590, zBot: 4, radius: 25 }
   ];
   const arch = { s: 1920, zOffsetAboveFloor: 46, spanHalfU: 25, crownZThickness: 13, alongHalfS: 16 };
   const seaStacks = [
@@ -136,8 +136,11 @@ export function createTrack(runId = 'fjord') {
     const zIdeal = idealFlightZ(cs);
     const zFloor = canyonFloorZ(cs);
     const halfWidth = canyonHalfWidth(cs);
-    const wallHLeft = mix(340, 520, vn2(cs * 0.002, 1.7)) * (1 - 0.55 * smoothstep(3400, 4400, cs));
-    const wallHRight = mix(360, 540, vn2(cs * 0.002, 8.3)) * (1 - 0.55 * smoothstep(3400, 4400, cs));
+    const openValley = 1 - 0.68 * smoothstep(2150, 3950, cs);
+    const colL = 0.38 + 0.62 * smoothstep(0.22, 0.82, vn2(cs * 0.0029 + 0.4, 3.1));
+    const colR = 0.36 + 0.64 * smoothstep(0.24, 0.84, vn2(cs * 0.0027 + 2.1, 9.4));
+    const wallHLeft = mix(118, 268, vn2(cs * 0.0021, 1.7)) * colL * openValley;
+    const wallHRight = mix(124, 282, vn2(cs * 0.0021, 8.3)) * colR * openValley;
     return { s: cs, x, y: cs, tx, ty, rx, ry, heading: atan2(tx, ty), zIdeal, zFloor, halfWidth, wallHLeft, wallHRight };
   }
 
@@ -164,37 +167,56 @@ export function createTrack(runId = 'fjord') {
     const wallH = u < 0 ? sp.wallHLeft : sp.wallHRight;
     // U-shaped glacial fjord gorge profile + stepped granite ledges + talus scree apron
     const normU = au / hw;
-    const talus = sp.zFloor > 0.5 ? 14 * Math.pow(clamp(normU, 0, 1.15), 2.2) : 0;
-    const wallT = clamp((au - hw * 0.82) / (hw * 0.95), 0, 2.4);
-    const steep = wallH * (smoothstep(0, 1.05, wallT) * 0.82 + 0.18 * Math.min(wallT, 2.0));
-    const strata = (fb2(s * 0.014, u * 0.022) - 0.48) * (12 + 34 * smoothstep(0.2, 1.1, wallT));
-    const gullies = (vn2(s * 0.055 + 3.1, u * 0.04) - 0.5) * 9.5 * smoothstep(0.15, 0.9, wallT);
-    let z = sp.zFloor + talus + steep + strata + gullies;
+    const talus = sp.zFloor > 0.5 ? 13 * Math.pow(clamp(normU, 0, 1.12), 2.1) : 0;
+    const wallT = clamp((au - hw * 0.80) / (hw * 1.18), 0, 2.5);
+    const bench = 8.5 * sin(wallT * 6.2 + fb2(s * 0.011, u * 0.015) * 2.4) * smoothstep(0.08, 0.45, wallT) * (1 - smoothstep(1.15, 1.85, wallT));
+    const ridgeN = 1 - abs(2 * fb2(s * 0.019 + 1.3, u * 0.026 - 0.7) - 1);
+    const crags = (ridgeN * ridgeN - 0.28) * 34 * smoothstep(0.15, 0.95, wallT);
+    const steep = wallH * (smoothstep(0, 1.08, wallT) * 0.76 + 0.16 * Math.min(wallT, 1.85));
+    // Keep open fjord water channel (sp.zFloor <= 0.5 and wallT == 0) 100% below sea level so noise never creates blocky islands!
+    const landMask = sp.zFloor > 0.5 ? 1.0 : smoothstep(0.03, 0.28, wallT);
+    const strata = (fb2(s * 0.013, u * 0.020) - 0.48) * (10 * landMask + 28 * smoothstep(0.18, 1.05, wallT));
+    const gullies = (vn2(s * 0.052 + 3.1, u * 0.038) - 0.5) * 11.5 * smoothstep(0.14, 0.9, wallT);
+    // High-frequency 3D chiseled granite cliff terraces & vertical fracture couloirs on outer walls (wallT > 0.22)
+    const outerW = smoothstep(0.22, 0.65, wallT);
+    const stepPhase = wallT * 13.5 + fb2(s * 0.028, u * 0.032) * 3.2;
+    const terrace = (sin(stepPhase) + 0.32 * sin(stepPhase * 2.0)) * 5.2 * outerW;
+    const couloir = (1 - abs(2 * vn2(s * 0.115 + 1.9, u * 0.045) - 1) - 0.55) * 9.5 * outerW;
+    let z = sp.zFloor + talus + steep + bench + crags + strata + gullies + terrace + couloir;
     if (browMask > 0.0001) {
       const plat = 1462.6 - max(-25, s) * 0.10 + (fb2(s * 0.06, u * 0.06) - 0.5) * 2.2;
       z = mix(z, max(z, plat), browMask);
     }
 
-    // Sea stacks rising out of fjord water
+    // Sea stacks rising out of fjord water (craggy granite islands!)
+    let stackRock = 0;
     if (sp.zFloor <= 0.5) {
       for (const [kx, ky, kr, kh] of seaStacks) {
         const d = hypot(x - kx, y - ky);
         if (d < kr * 1.45) {
-          const st = kh * smoothstep(kr * 1.35, kr * 0.28, d) * (0.82 + 0.32 * fb2(x * 0.05, y * 0.05));
-          z = max(z, st);
+          const cragS = 0.76 + 0.38 * fb2(x * 0.045, y * 0.045) + 0.16 * (1 - abs(2 * vn2(x * 0.12, y * 0.12) - 1));
+          const st = kh * Math.pow(smoothstep(kr * 1.28, kr * 0.22, d), 0.78) * cragS;
+          if (st > z) {
+            z = st;
+            stackRock = max(stackRock, smoothstep(1.5, 14.0, st));
+          }
         }
       }
     }
-    if (sp.zFloor <= 0.05 && z < 0.05) z = 0;
+    if (sp.zFloor <= 0.05 && z < 0.45) z = 0;
 
-    const wallFactor = smoothstep(0.18, 0.85, wallT);
+    const wallFactor = max(smoothstep(0.18, 0.85, wallT), stackRock);
     let wetness = 0;
     for (const wf of waterfalls) {
       const dw = hypot(s - wf.s, u - wf.uOffset);
-      wetness = max(wetness, smoothstep(wf.radius * 2.2, wf.radius * 0.5, dw));
+      wetness = max(wetness, smoothstep(wf.radius * 2.6, wf.radius * 0.45, dw));
+    }
+    if (sp.zFloor > 1.5 && wallFactor < 0.22) {
+      const creekU = 7.5 * sin(s * 0.0085 + 0.6) + 3.5 * cos(s * 0.021);
+      wetness = max(wetness, 0.72 * smoothstep(3.4, 0.9, abs(u - creekU)));
     }
     // matId: 0 granite cliff, 1 scree/talus, 2 alpine tundra/moss, 3 snow patch, 4 fjord sea
-    let matId = z <= 0.02 && sp.zFloor <= 0.02 ? 4 : wallFactor > 0.45 ? 0 : z > 1180 && wallFactor < 0.32 ? 3 : talus > 4 ? 1 : 2;
+    let matId = z <= 0.02 && sp.zFloor <= 0.02 ? 4 : wallFactor > 0.45 ? 0 : z > 1395 && wallFactor < 0.25 ? 3 : talus > 4 ? 1 : 2;
     return { z, s, u, wallFactor, matId, wetness };
   }
 

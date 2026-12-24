@@ -658,6 +658,10 @@ class ProbeField {
           this.grid = { dims, origin, spacing: typeof spacing === 'number' ? [spacing, spacing, spacing] : spacing, data: flat, per: Math.round(flat.length / n) };
         } else if (Array.isArray(json.probes)) {
           this.list = json.probes.map((p) => ({ p: Array.from(p.p ?? p.pos ?? p.position), c: Float32Array.from((p.c ?? p.dirs ?? p.d ?? p.irr).flat()) }));
+        } else if (Array.isArray(json.pos) && data) {
+          const flat = data instanceof Float32Array ? data : Float32Array.from(Array.isArray(data) ? data.flat(3) : data);
+          const per = Math.max(18, Math.floor(flat.length / Math.max(1, json.pos.length)));
+          this.list = json.pos.map((p, idx) => ({ p: Array.from(p), c: flat.slice(idx * per, idx * per + 18) }));
         }
       }
     } catch (e) { console.warn('[WingRenderer] probes unreadable, analytic fallback', e); }
@@ -894,7 +898,7 @@ function defaultGroupParams(cat) {
     case 'misc':  return { cullDist: 1600, backDist: 90,  lodDist: 180, castShadow: true };
     case 'tree':  return { cullDist: 1400, backDist: 80,  lodDist: 160, castShadow: true };
     case 'bark':  return { cullDist: 1200, backDist: 80,  lodDist: 150, castShadow: true };
-    case 'leaf':  return { cullDist: 160,  backDist: 35,  lodDist: 45,  castShadow: false };
+    case 'leaf':  return { cullDist: 260,  backDist: 40,  lodDist: 85,  castShadow: false };
     default:      return { cullDist: 1200, backDist: 80,  lodDist: 150, castShadow: true };
   }
 }
@@ -1517,37 +1521,47 @@ export class WingRenderer {
       let totalI = 0;
       const protos = new Map();
 
-      const extractLod = (ld) => {
+      const extractLod = (ld, parentDesc = null, sharedVertInfo = null) => {
         if (!ld || typeof ld !== 'object') return null;
-        let verts = null, inds = null;
-        if (ld.vertices) {
-          verts = ld.vertices instanceof Float32Array ? ld.vertices : Float32Array.from(ld.vertices);
-        } else if (bytes) {
-          const vc = ld.vertexCount ?? ld.nv ?? ld.n ?? 0;
-          const vOff = ld.vertexByteOffset ?? ld.vByteOffset ?? ld.vOff ?? ld.off
-            ?? (ld.firstVertex != null ? vSecOff + ld.firstVertex * stride * 4
-              : ld.baseVertex != null ? vSecOff + ld.baseVertex * stride * 4
-                : ld.vertexOffset != null ? vSecOff + ld.vertexOffset * stride * 4 : 0);
-          verts = sliceFloat32(bytes, vOff, vc * stride);
+        let verts = sharedVertInfo ? sharedVertInfo.verts : null;
+        let inds = null;
+        const hasOwnVerts = ld.vertices != null || ld.vertexCount != null || ld.nv != null || ld.vertexOffsetBytes != null || ld.vertexByteOffset != null;
+        if (!verts || hasOwnVerts) {
+          const srcV = hasOwnVerts ? ld : (parentDesc || ld);
+          if (srcV.vertices) {
+            verts = srcV.vertices instanceof Float32Array ? srcV.vertices : Float32Array.from(srcV.vertices);
+          } else if (bytes) {
+            const vc = srcV.vertexCount ?? srcV.nv ?? srcV.n ?? 0;
+            const vOff = srcV.vertexByteOffset ?? srcV.vertexOffsetBytes ?? srcV.vByteOffset ?? srcV.vOff ?? srcV.off
+              ?? (srcV.firstVertex != null ? vSecOff + srcV.firstVertex * stride * 4
+                : srcV.baseVertex != null ? vSecOff + srcV.baseVertex * stride * 4
+                  : srcV.vertexOffset != null ? vSecOff + srcV.vertexOffset * stride * 4 : 0);
+            verts = sliceFloat32(bytes, vOff, vc * stride);
+          }
         }
-        const iType = ld.indexType ?? topIdxType;
+        const iType = ld.indexType ?? parentDesc?.indexType ?? topIdxType;
         const iBpe = (iType === 'uint16' || iType === 'u16') ? 2 : 4;
         if (ld.indices) {
           inds = ld.indices instanceof Uint32Array ? ld.indices : Uint32Array.from(ld.indices);
         } else if (bytes) {
           const ic = ld.indexCount ?? ld.ni ?? 0;
-          const iOff = ld.indexByteOffset ?? ld.iByteOffset ?? ld.iOff ?? ld.ioff
+          const iOff = ld.indexByteOffset ?? ld.indexOffsetBytes ?? ld.iByteOffset ?? ld.iOff ?? ld.ioff
             ?? (iSecOff != null && ld.firstIndex != null ? iSecOff + ld.firstIndex * iBpe
               : iSecOff != null && ld.indexOffset != null ? iSecOff + ld.indexOffset * iBpe : 0);
           inds = sliceIndicesU32(bytes, iOff, ic, iType);
         }
         if (!verts || !verts.length || !inds || !inds.length) return null;
-        const baseVertex = totalV;
+        let baseVertex;
+        if (sharedVertInfo && !hasOwnVerts) {
+          baseVertex = sharedVertInfo.baseVertex;
+        } else {
+          baseVertex = totalV;
+          const nv = (verts.length / stride) | 0;
+          vChunks.push(verts);
+          totalV += nv;
+        }
         const firstIndex = totalI;
-        const nv = (verts.length / stride) | 0;
-        vChunks.push(verts);
         iChunks.push(inds);
-        totalV += nv;
         totalI += inds.length;
         return { baseVertex, firstIndex, indexCount: inds.length, verts };
       };
@@ -1555,9 +1569,9 @@ export class WingRenderer {
       for (const [name, desc] of entries) {
         const ld0 = Array.isArray(desc.lods) ? desc.lods[0] : (desc.lod0 ?? desc);
         const ld1 = Array.isArray(desc.lods) ? desc.lods[1] : (desc.lod1 ?? null);
-        const lod0 = extractLod(ld0);
+        const lod0 = extractLod(ld0, desc, null);
         if (!lod0) continue;
-        const lod1 = ld1 ? extractLod(ld1) : null;
+        const lod1 = ld1 ? extractLod(ld1, desc, lod0) : null;
         let radius = desc.radius ?? desc.boundRadius ?? 0;
         if (!(radius > 0)) {
           const v = lod0.verts;
@@ -1628,8 +1642,8 @@ export class WingRenderer {
       const rawF32 = sliceFloat32(bytes, instByteOff, totalInst * V2_STRIDES.INST_FLOATS);
       this.v2.instVB = bufferWithData(this.device, rawF32, GPUBufferUsage.VERTEX, 'v2.instVB');
 
-      const defOrigin = json.binOriginS ?? json.sOrigin ?? json.originS ?? -180;
-      const defStep = json.binStepS ?? json.binSizeM ?? json.binWidth ?? json.stepS ?? 20;
+      const defOrigin = json.binOriginS ?? json.sBinMin ?? json.sOrigin ?? json.originS ?? -200;
+      const defStep = json.binStepS ?? json.sBinSize ?? json.binSizeM ?? json.binWidth ?? json.stepS ?? 20;
       const rawGroups = json.groups ?? json.instances ?? json.layers;
       const list = [];
       if (Array.isArray(rawGroups)) {
@@ -1641,15 +1655,16 @@ export class WingRenderer {
       for (const [protoName, g] of list) {
         const proto = this.v2.protos.get(protoName);
         if (!proto) continue;
+        const gByteOff = g.byteOffset ?? g.offsetBytes;
         const first = g.firstInstance ?? g.first
-          ?? (g.byteOffset != null ? (g.byteOffset / 48) | 0
+          ?? (gByteOff != null ? (gByteOff / 48) | 0
             : g.offset != null ? (g.offset > totalInst ? (g.offset / 48) | 0 : g.offset) : 0);
         const count = g.count ?? g.instanceCount ?? g.n ?? 0;
         if (count <= 0 || first < 0 || first >= totalInst) continue;
         const clampedCount = Math.min(count, totalInst - first);
         let bins = Array.isArray(g.bins) && g.bins.length >= 2 ? g.bins : null;
-        let origin = g.binOriginS ?? g.sOrigin ?? g.originS ?? defOrigin;
-        let step = g.binStepS ?? g.binSizeM ?? g.stepS ?? defStep;
+        let origin = g.binOriginS ?? g.sBinMin ?? g.sOrigin ?? g.originS ?? defOrigin;
+        let step = g.binStepS ?? g.sBinSize ?? g.binSizeM ?? g.stepS ?? defStep;
         if (bins) {
           if (bins[0] === first && first > 0 && bins[bins.length - 1] === first + clampedCount) {
             bins = bins.map((v) => v - first);
@@ -1698,15 +1713,15 @@ export class WingRenderer {
         verts = json.vertices instanceof Float32Array ? json.vertices : Float32Array.from(json.vertices);
       } else if (bytes) {
         const vc = json.vertexCount ?? json.nv ?? json.n ?? 0;
-        const vOff = json.vertexByteOffset ?? json.vByteOffset ?? json.vOff ?? json.off ?? 0;
+        const vOff = json.vertexByteOffset ?? json.vertexOffsetBytes ?? json.vByteOffset ?? json.vOff ?? json.off ?? 0;
         verts = sliceFloat32(bytes, vOff, vc * stride);
       }
       if (json.indices) {
         inds = json.indices instanceof Uint32Array ? json.indices : Uint32Array.from(json.indices);
       } else if (bytes) {
         const ic = json.indexCount ?? json.ni ?? 0;
-        const iOff = json.indexByteOffset ?? json.iByteOffset ?? json.iOff ?? json.ioff
-          ?? ((json.vertexByteOffset ?? 0) + (verts ? verts.byteLength : 0));
+        const iOff = json.indexByteOffset ?? json.indexOffsetBytes ?? json.iByteOffset ?? json.iOff ?? json.ioff
+          ?? ((json.vertexByteOffset ?? json.vertexOffsetBytes ?? 0) + (verts ? verts.byteLength : 0));
         inds = sliceIndicesU32(bytes, iOff, ic, json.indexType || 'uint32');
       }
       if (verts && verts.length && inds && inds.length) {

@@ -481,8 +481,8 @@ fn fjordFog(c: vec3f, P: vec3f) -> vec3f {
   let storm = wcSat(F.weather.z);
   let a = max(F.camPos.z + dir.z * 125.0, 0.0);
   let b = max(P.z, 0.0);
-  let rayleigh = 0.000084 * wcOD(a, b, rangeM, 8200.0);
-  let mie = (0.000072 + 0.000165 * storm) * wcOD(a, b, rangeM, 1850.0);
+  let rayleigh = 0.000135 * wcOD(a, b, rangeM, 8200.0);
+  let mie = (0.000110 + 0.000185 * storm) * wcOD(a, b, rangeM, 1850.0);
   let sea = smoothstep(450.0, 1450.0, d) * (1.0 - smoothstep(0.0, 45.0, b))
           * min(0.42, wcOD(a, b, rangeM, 32.0) * 0.00024);
   let mu = clamp(dot(dir, F.sunDir.xyz), -1.0, 1.0);

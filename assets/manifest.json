@@ -3,7 +3,7 @@
   "generatedBy": "pipeline/bake_v2_photoreal.py",
   "layoutVersion": "wingrenderer-v2",
   "device": "NVIDIA L4",
-  "totalBytes": 80856754,
+  "totalBytes": 84267736,
   "renderer": {
     "branch": "feat/v2-photogrammetry-baker",
     "worldVertex": [
@@ -156,14 +156,14 @@
   ],
   "stats": {
     "world_fjord": {
-      "verts": 161408,
-      "tris": 319610,
-      "bytes": 12874168
+      "verts": 177552,
+      "tris": 348696,
+      "bytes": 14127264
     },
     "world_storm": {
-      "verts": 161408,
-      "tris": 319610,
-      "bytes": 12874168
+      "verts": 177552,
+      "tris": 348696,
+      "bytes": 14127264
     },
     "pilot": {
       "verts": 44500,
@@ -171,8 +171,8 @@
       "bytes": 9757616,
       "cageNodes": 480
     },
-    "instances_fjord": 55816,
-    "instances_storm": 55246,
+    "instances_fjord": 53647,
+    "instances_storm": 52824,
     "prototypeMeshes": 26
   },
   "files": {
@@ -230,11 +230,11 @@
     },
     "assets/probes_fjord.json": {
       "bytes": 106777,
-      "sha256": "f4cffb057200e5dcf23f34da6e848f592d3a7cdc516d6b674bcaf2c8bef98038"
+      "sha256": "525678ed3c96adc2f4132a9190fc59d3cf6fa7a315f685dbb04f7b4b8163e730"
     },
     "assets/probes_storm.json": {
       "bytes": 106777,
-      "sha256": "8aece6ffd1a716ebd4e8d01a2209075cdde4d2b73489f773e6e0e8baceab24b2"
+      "sha256": "40ffecc122110778b048fe5ab4f49401aebc514efbd7a204bef98f041849ff74"
     },
     "assets/tex/bluenoise.png": {
       "bytes": 16516,
@@ -301,28 +301,28 @@
       "sha256": "160cd42096a75e24fc72922b38135889f3532d5496d4bbb9cefe60394c1c7a97"
     },
     "assets/v2/fjord_instances.bin": {
-      "bytes": 2696128,
-      "sha256": "2ec23a3a8f7e7b986c261ef1067b4475f451f8313ea81ef540cdc7090c29658f"
+      "bytes": 2592016,
+      "sha256": "74c364919dc2d52bd6c035e71409a7107a1479567ac1ccd8a598977c5671318f"
     },
     "assets/v2/fjord_instances.json": {
-      "bytes": 25696,
-      "sha256": "8ae93809f27b87a8b4275b0979bec60be9a6904b75f6f3155a4e89f02c1bdf54"
+      "bytes": 25258,
+      "sha256": "2b7635c7373495fd6f2a53b9d23c99f966acc0f23daa07128db15c33ef56cd37"
     },
     "assets/v2/prototypes.json": {
-      "bytes": 9235,
-      "sha256": "19641e9aac1f86e82eb3f7ad0231ec156eebc9e05cbf88f263d2acd91bcfe685"
+      "bytes": 9269,
+      "sha256": "f1eddbb13a566ebfa344934dcfc657b499b0e02c91557b50b794339628de6612"
     },
     "assets/v2/prototypes_0.bin": {
-      "bytes": 1764124,
-      "sha256": "afabfd35cf468bd7e581ee43d056979aa3714e25a742ff1fbe69b2c19746b5a4"
+      "bytes": 2476928,
+      "sha256": "69bc0a9d5c5e3934fbd2a839616b51581137a8fecdf7784cb17c0d9bca7aa135"
     },
     "assets/v2/storm_instances.bin": {
-      "bytes": 2668768,
-      "sha256": "177a6db1563d4081ed1184a110c9c621cfbd30507125331fd78fa5bedad93946"
+      "bytes": 2552512,
+      "sha256": "8eeee781bdb5d3d5227b4fe5ba0fc36ac861ca8b252395b144d90f195e35d208"
     },
     "assets/v2/storm_instances.json": {
-      "bytes": 23591,
-      "sha256": "9e523c96e041ac0594889d9032b8078c8ffe7ca4266bb6330d92e0fd16e68226"
+      "bytes": 23118,
+      "sha256": "573f13c453b2202fdce4cd8d75a2977507c14454f2e8b0c8ed541b9f3ab66d0c"
     },
     "assets/v2/tex/cliff_d_0.jpg": {
       "bytes": 632507,
@@ -373,12 +373,12 @@
       "sha256": "8c39c8cd7c04b0f3e0ced1b87fae0bdcf02f06e3517744bcc6d880ea2590ae3e"
     },
     "assets/v2/tex/fol_a_0.png": {
-      "bytes": 835980,
-      "sha256": "41217af9c11b074ad03940f90d7996dced0e64e89caed2b3f91d3102ca294279"
+      "bytes": 987472,
+      "sha256": "d784fcb2702f099146c57bb8a54948600f8aa2e329fdeb4c7352bbd98c7e79e3"
     },
     "assets/v2/tex/fol_a_1.png": {
-      "bytes": 972017,
-      "sha256": "550614a961727f9e1531c9fd422a43fc8995b09b5db0320d132388f64aa3f8f8"
+      "bytes": 1132271,
+      "sha256": "00500cac78cc2655c5f9f876d5a01c5029562577acf2958a360da679ba37fa78"
     },
     "assets/v2/tex/fol_a_2.png": {
       "bytes": 924918,
@@ -393,12 +393,12 @@
       "sha256": "55a2931580b943a4b002cbdac72c2bc9ac0bd24777c057fc2052121ec9cb4677"
     },
     "assets/v2/tex/fol_n_0.jpg": {
-      "bytes": 346953,
-      "sha256": "1c7f679c9ca187c089c3f66c3f90507e68cee461de65e887fee57c43b34117ae"
+      "bytes": 412754,
+      "sha256": "a407fbc30924767756bb4c7d72c7c4c2c2fb30f72bc1b5e12c6ad0750f6fbb26"
     },
     "assets/v2/tex/fol_n_1.jpg": {
-      "bytes": 370491,
-      "sha256": "c08af690af217540047089a976e376d0eda71da7cbb27e5aeb3cb54c4210dd85"
+      "bytes": 406191,
+      "sha256": "759e1d505045c31b1a95aba5e704f58cb3363f61316633039900664aa8fdb344"
     },
     "assets/v2/tex/fol_n_2.jpg": {
       "bytes": 212862,
@@ -461,20 +461,20 @@
       "sha256": "443695261f3e56dc5b6651efcf708175b032883d12034166e4143b0eb64e1bad"
     },
     "assets/world_fjord.bin": {
-      "bytes": 12874168,
-      "sha256": "d0e265e9fa1c947f7f3a450d10e46946ec1a960428652130d147b562eb52fe9e"
+      "bytes": 14127264,
+      "sha256": "469ffab3a191566b1faa170a1b64224d125a0e47e5d19823d19f0e618d3430e9"
     },
     "assets/world_fjord.json": {
-      "bytes": 13994,
-      "sha256": "cf8e58c589754f1ef736a9de62a9adf617e793e14c706140f0533c4b97e65606"
+      "bytes": 13986,
+      "sha256": "27674da451ecd68c757e1f8f5b13ede2078df4b4b2426f8e87bdc877fab01dc2"
     },
     "assets/world_storm.bin": {
-      "bytes": 12874168,
-      "sha256": "e9843eb0db2ee8016787cecf4c0871c9503dadbf93dcc1bbc4cd3530e52d890f"
+      "bytes": 14127264,
+      "sha256": "0441522f82d1a547e92eb0a2e3f806482f4146a62825391f18d540faba388066"
     },
     "assets/world_storm.json": {
-      "bytes": 13995,
-      "sha256": "e0c10910bdf7d88c09388ec87867eac46d48d76338bbdadcf9baa01e0ff18440"
+      "bytes": 13987,
+      "sha256": "4bd2d43d4402deff00bc26c54f0163118c7866205d3e561acc19512dfc94ec4c"
     }
   }
 }

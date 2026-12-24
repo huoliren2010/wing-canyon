@@ -579,13 +579,15 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   var dust = array<vec4f, 6>(
     vec4f(0.18, 0.27, 0.030, 0.0), vec4f(0.77, 0.19, 0.022, 1.0), vec4f(0.64, 0.71, 0.036, 2.0),
     vec4f(0.31, 0.78, 0.018, 3.0), vec4f(0.90, 0.58, 0.026, 4.0), vec4f(0.47, 0.12, 0.014, 5.0));
-  let bloomMean = luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo;
-  let dustLight = 0.03 + 1.1 * nearS * sunFront * sunLit + 0.35 * min(bloomMean, 3.0);
-  for (var i = 0; i < 6; i = i + 1) {
-    let dd = (uv - dust[i].xy) * vec2f(asp, 1.0);
-    let h = hexD(dd) / dust[i].z;
-    let m = (1.0 - smoothstep(0.82, 1.0, h)) * (0.55 + 0.45 * smoothstep(0.55, 1.0, h));
-    col = col + vec3f(1.0, 0.93, 0.82) * (m * dustLight * 0.10);
+  let sunProximity = select(0.0, exp(-length((uv - ss.xy) * vec2f(asp, 1.0)) * 3.4), ss.z > 0.0);
+  let dustLight = (0.85 * openS + 0.25 * nearS) * sunFront * sunLit * sunProximity;
+  if (dustLight > 0.002) {
+    for (var i = 0; i < 6; i = i + 1) {
+      let dd = (uv - dust[i].xy) * vec2f(asp, 1.0);
+      let h = hexD(dd) / dust[i].z;
+      let m = (1.0 - smoothstep(0.65, 1.0, h)) * (0.45 + 0.35 * smoothstep(0.50, 0.95, h));
+      col = col + vec3f(1.0, 0.93, 0.82) * (m * dustLight * 0.045);
+    }
   }
 
   // --- 8 dynamic condensation droplets (refract + sun rim-glints)

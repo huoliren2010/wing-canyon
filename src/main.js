@@ -121,22 +121,23 @@ function tightenChaseCamera(baseCam, view) {
   const sky = [0, 0, 1];
   const rightRaw = vCross3(dir, sky);
   const rightH = vNorm3(rightRaw, [1, 0, 0]);
-  const dist = 3.15 + 0.30 * clamp((airspeed - 40) / 45, 0, 1); // 3.15..3.45m behind
-  const height = 0.86;
-  const shoulder = 0.24;
+  const dist = 3.35 + 0.32 * clamp((airspeed - 40) / 45, 0, 1); // 3.35..3.67m behind
+  const height = 0.24;
+  const shoulder = 0.26;
   const pos = [
     p[0] - dir[0] * dist + rightH[0] * shoulder,
     p[1] - dir[1] * dist + rightH[1] * shoulder,
     p[2] - dir[2] * dist + height,
   ];
-  const look = [p[0] + dir[0] * 3.8, p[1] + dir[1] * 3.8, p[2] + dir[2] * 3.8 - 0.08];
+  // Horizon-revealing low-sun action-cam look target: puts pilot in lower-center third & opens 40% sky/mountain vista!
+  const look = [p[0] + dir[0] * 9.6, p[1] + dir[1] * 9.6, p[2] + dir[2] * 9.6 + 1.82];
   const fwd = vNorm3([look[0] - pos[0], look[1] - pos[1], look[2] - pos[2]], dir);
   const pm = view?.pilotMat;
   const upHint = pm && pm.length >= 11 ? vNorm3([sky[0] + pm[8] * 0.16, sky[1] + pm[9] * 0.16, sky[2] + pm[10] * 0.16], sky) : sky;
   const right = vNorm3(vCross3(fwd, upHint), rightH);
   const up = vNorm3(vCross3(right, fwd), sky);
-  // 53.5 deg .. 55.6 deg vertical FOV
-  const fovYRad = (53.5 + 2.1 * clamp((airspeed - 38) / 46, 0, 1)) * DEG;
+  // 57.5 deg .. 60.0 deg wide action-cam vertical FOV
+  const fovYRad = (57.5 + 2.5 * clamp((airspeed - 38) / 46, 0, 1)) * DEG;
   return {
     ...baseCam,
     pos,

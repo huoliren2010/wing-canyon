@@ -238,7 +238,13 @@ function extractSectionEntries(manifest) {
     });
   }
   if (manifest.sections && typeof manifest.sections === 'object') {
-    return Object.entries(manifest.sections);
+    const entries = Object.entries(manifest.sections);
+    const hasBinaryLengths = entries.length > 0 && entries.every(([, d]) => d && typeof d === 'object' && (
+      d.byteLength != null || d.bytes != null || d.count != null || d.length != null || d.elements != null
+    ));
+    if (hasBinaryLengths || !manifest.buffers) {
+      return entries;
+    }
   }
   if (Array.isArray(manifest.buffers)) {
     return manifest.buffers.map((desc, idx) => [desc?.name || desc?.id || `buffer_${idx}`, desc]);

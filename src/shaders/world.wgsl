@@ -42,12 +42,13 @@ fn wcEnvSpec(R: vec3f, rough: f32) -> vec3f {
 }
 fn wcUpLuma() -> f32 { return max(wcLuma(wcEnvIrrad(vec3f(0.0, 0.0, 1.0))), 0.14); }
 
-// ------------------------------------------------ warm bounce / shade calibration
+// ------------------------------------------------ natural cool-sky / warm-sun calibration
 fn calm(E: vec3f) -> vec3f {
-  return mix(E, vec3f(1.075, 1.0, 0.915) * wcLuma(E), 0.68);
+  // Preserve authentic cool Nordic sky blue in shadows so sunlit golden rock pops photographically!
+  return mix(E, vec3f(0.98, 1.0, 1.03) * wcLuma(E), 0.22);
 }
 fn facing(z: f32) -> vec3f {
-  return mix(vec3f(1.22, 1.00, 0.77), vec3f(0.95, 1.0, 1.07), wcSat(0.5 + 0.5 * z));
+  return mix(vec3f(1.06, 1.00, 0.94), vec3f(0.96, 1.0, 1.05), wcSat(0.5 + 0.5 * z));
 }
 fn wcClose(P: vec3f) -> f32 {
   return smoothstep(26.0, 6.0, distance(F.camPos.xyz, P));
@@ -55,30 +56,39 @@ fn wcClose(P: vec3f) -> f32 {
 fn lift(E: vec3f, P: vec3f, N: vec3f, sh: f32) -> vec3f {
   let d = distance(P, F.camPos.xyz);
   let upL = wcUpLuma();
-  let dim = smoothstep(0.95, 0.32, wcLuma(E) / upL);
-  let mid = smoothstep(2.0, 14.0, d) * (1.0 - smoothstep(120.0, 275.0, d));
-  let wall = (0.65 + 0.35 * smoothstep(2.0, 15.0, d)) * (1.0 - smoothstep(115.0, 260.0, d));
-  let sunScale = clamp(wcLuma(F.sunE.rgb) / 10.5, 0.25, 1.45) * (0.45 + 0.55 * F.sunDir.w);
-  let shadeAmt = wcSat(max(dim, 1.0 - sh * wcSat(dot(N, F.sunDir.xyz))));
-  let warmed = calm(E) * mix(vec3f(1.0), vec3f(1.12, 1.01, 0.88), mid)
-             * mix(vec3f(1.0), vec3f(1.55, 1.28, 1.02), smoothstep(85.0, 14.0, d) * dim * 0.75);
-  let bounce = vec3f(0.24, 0.185, 0.132) * upL * sunScale * wall * shadeAmt;
-  return (warmed + bounce) * facing(N.z);
+  let sunScale = clamp(wcLuma(F.sunE.rgb) / 11.5, 0.25, 1.35) * (0.40 + 0.60 * F.sunDir.w);
+  let Lh = normalize(vec3f(F.sunDir.xy, 0.0) + vec3f(1e-4, 0.0, 0.0));
+  let oppWall = wcSat(0.5 - 0.5 * dot(N, Lh)) * (1.0 - smoothstep(160.0, 380.0, d));
+  let floorBounce = wcSat(0.45 - 0.55 * N.z);
+  let bounce = vec3f(0.115, 0.092, 0.072) * upL * sunScale * (0.65 * oppWall + 0.45 * floorBounce);
+  return (calm(E) + bounce) * facing(N.z);
 }
 
-// Unified Nordic Lysefjord gneiss/granite calibration: keeps high-frequency scan
-// luminance & relief while harmonizing hue and spanning strata across mesh borders.
+// Photographic Norwegian Lysefjord / Kjerag dark charcoal-slate gneiss & granite calibration:
+// Real wet/weathered Nordic granite has dark neutral-cool linear reflectance (0.07..0.21),
+// horizontal metamorphic gneiss banding, dark rainwater seepage streaks, and zero mustard-yellow tint!
 fn gneiss(tx: vec3f, P: vec3f, N: vec3f) -> vec3f {
   let q = dot(P.xy, vec2f(0.77, 0.64));
-  let fold = wcFb2(vec2f(q, P.z) * 0.027);
-  let bed = wcVn2(vec2f(q * 0.012, P.z * 0.36 + q * 0.071 + fold * 3.5));
-  let tint = mix(vec3f(0.84, 0.87, 0.92), vec3f(1.18, 1.11, 1.00), bed);
-  let iron = smoothstep(0.64, 0.89, fold + 0.12 * bed);
-  let stain = smoothstep(0.61, 0.87, wcVn2(vec2f(q * 0.59, P.z * 0.036))) * (1.0 - abs(N.z));
-  let lichen = smoothstep(0.66, 0.85, wcFb2(P.xy * 0.42 + P.z * 0.13)) * wcSat(N.z + 0.35);
-  var stone = mix(vec3f(wcLuma(tx)) * tint, tx, 0.22);
-  stone *= mix(vec3f(1.0), vec3f(1.24, 0.90, 0.68), iron);
-  return stone * mix(vec3f(1.0), vec3f(1.04, 1.08, 0.66), lichen) * (1.0 - 0.38 * stain);
+  let fold = wcFb2(vec2f(q * 0.018, P.z * 0.024));
+  // Horizontal geological gneiss strata bands (wide horizontally, fine vertically — NO vertical stretching!)
+  let strata = wcFb2(vec2f(q * 0.0085 + fold * 1.4, P.z * 0.115 + fold * 2.2));
+  let microBand = wcVn2(vec2f(q * 0.035, P.z * 0.42 + fold * 4.0));
+  // Preserve high-contrast photogrammetry fracture shadows (dark crevices 0.02, crisp sunlit granite facets 0.26)
+  let rawL = clamp(wcLuma(tx), 0.010, 0.88);
+  let normL = clamp(pow(rawL / 0.28, 1.28) * 0.145, 0.015, 0.32);
+  let coolSlate = vec3f(0.89, 0.93, 1.00);
+  let warmFeldspar = vec3f(1.07, 1.01, 0.94);
+  let bandTint = mix(coolSlate, warmFeldspar, smoothstep(0.28, 0.76, strata * 0.72 + microBand * 0.28));
+  var stone = mix(vec3f(normL) * bandTint, tx * 0.36, 0.16);
+  // Subtle quartz veins & dark wet vertical drainage gullies in steep rock recesses
+  let quartz = smoothstep(0.80, 0.93, microBand * 0.6 + strata * 0.4);
+  stone = mix(stone, stone * vec3f(1.42, 1.40, 1.38), quartz * 0.38);
+  let seepGully = smoothstep(0.66, 0.88, wcFb2(vec2f(q * 0.075, P.z * 0.014))) * (1.0 - abs(N.z));
+  stone *= 1.0 - 0.46 * seepGully;
+  // Subtle muted alpine grey-green crustose lichen ONLY on flat upward benches
+  let lichen = smoothstep(0.68, 0.88, wcFb2(P.xy * 0.28 + P.z * 0.09)) * smoothstep(0.55, 0.90, N.z);
+  stone = mix(stone, stone * vec3f(0.86, 0.96, 0.78), lichen * 0.35);
+  return clamp(stone, vec3f(0.022), vec3f(0.34));
 }
 
 fn wcFrameOf(P: vec3f, N: vec3f, uv: vec2f) -> mat3x3f {
@@ -196,19 +206,19 @@ fn wcTri(layer: i32, P: vec3f, Ng: vec3f, b: vec3f, sc: f32, dPx: vec3f, dPy: ve
     let uv = P.zy * sc;
     alb += textureSampleGrad(tGround, sW, uv, layer, dPx.zy * sc, dPy.zy * sc) * b.x;
     let t = textureSampleGrad(tGroundN, sW, uv, layer, dPx.zy * sc, dPy.zy * sc).xyz * 2.0 - 1.0;
-    n += vec3f(t.xy + Ng.zy, abs(t.z) * Ng.x).zyx * b.x;
+    n += vec3f(t.xy * 1.95 + Ng.zy, max(abs(t.z), 0.25) * Ng.x).zyx * b.x;
   }
   if (b.y > 0.0) {
     let uv = P.xz * sc;
     alb += textureSampleGrad(tGround, sW, uv, layer, dPx.xz * sc, dPy.xz * sc) * b.y;
     let t = textureSampleGrad(tGroundN, sW, uv, layer, dPx.xz * sc, dPy.xz * sc).xyz * 2.0 - 1.0;
-    n += vec3f(t.xy + Ng.xz, abs(t.z) * Ng.y).xzy * b.y;
+    n += vec3f(t.xy * 1.95 + Ng.xz, max(abs(t.z), 0.25) * Ng.y).xzy * b.y;
   }
   if (b.z > 0.0) {
     let uv = P.xy * sc;
     alb += textureSampleGrad(tGround, sW, uv, layer, dPx.xy * sc, dPy.xy * sc) * b.z;
     let t = textureSampleGrad(tGroundN, sW, uv, layer, dPx.xy * sc, dPy.xy * sc).xyz * 2.0 - 1.0;
-    n += vec3f(t.xy + Ng.xy, abs(t.z) * Ng.z) * b.z;
+    n += vec3f(t.xy * 1.95 + Ng.xy, max(abs(t.z), 0.25) * Ng.z) * b.z;
   }
   var o: WcLayer;
   o.alb = alb;
@@ -272,7 +282,7 @@ fn fsTerrain(i: WOut) -> FO {
   w.x = max(w.x, cliff);
   w.y = w.y * (1.0 - cliff * 0.7);
   w.z = w.z * (1.0 - cliff);
-  let snowLine = smoothstep(1180.0, 1215.0, P.z - nMacro * 24.0);
+  let snowLine = smoothstep(1385.0, 1435.0, P.z - nMacro * 28.0);
   let ledge = 1.0 - smoothstep(0.32, 0.58, slope);
   w.x += w.w * (1.0 - snowLine * ledge);
   w.w = snowLine * ledge * max(w.w, smoothstep(0.3, 0.6, nMeso + 0.25));
@@ -287,30 +297,49 @@ fn fsTerrain(i: WOut) -> FO {
   var Nm = vec3f(0.0);
   var rough = 0.0;
   if (w.x > 0.01) {
-    let g0 = wcTri(0, P + 3.0 * nMacro, Ng, b, 1.0 / 29.3, dPx, dPy);
-    let g1 = wcTri(1, P, Ng, b, 1.0 / 2.4, dPx, dPy);
-    let crack = smoothstep(0.35, 0.7, nMeso);
-    let ga = gneiss(mix(g0.alb.rgb, g1.alb.rgb, 0.24 + 0.37 * crack), P, Ng);
-    let gn = normalize(g0.nrm + g1.nrm);
+    // Blend 2K scanned photogrammetry cliff strata (tCliffAlb/Nrm layers 0 & 4) + 3-scale rock_face_03 on canyon walls
+    // so terrain bedrock and 3D instanced cliff overhangs share the EXACT SAME granite texture, relief, and reflectance!
+    let scC = 1.0 / 24.0;
+    let cAlb = textureSampleGrad(tCliffAlb, sW, P.zy * scC, 0, dPx.zy * scC, dPy.zy * scC).rgb * b.x
+             + textureSampleGrad(tCliffAlb, sW, P.xz * scC, 0, dPx.xz * scC, dPy.xz * scC).rgb * b.y
+             + textureSampleGrad(tCliffAlb, sW, P.xy * scC, 0, dPx.xy * scC, dPy.xy * scC).rgb * b.z;
+    let cN0  = (textureSampleGrad(tCliffNrm, sW, P.zy * scC, 0, dPx.zy * scC, dPy.zy * scC).rgb * 2.0 - 1.0);
+    let cN1  = (textureSampleGrad(tCliffNrm, sW, P.xz * scC, 0, dPx.xz * scC, dPy.xz * scC).rgb * 2.0 - 1.0);
+    let cN2  = (textureSampleGrad(tCliffNrm, sW, P.xy * scC, 0, dPx.xy * scC, dPy.xy * scC).rgb * 2.0 - 1.0);
+    let cNrm = normalize(
+        vec3f(cN0.xy * 2.1 + Ng.zy, max(abs(cN0.z), 0.25) * Ng.x).zyx * b.x +
+        vec3f(cN1.xy * 2.1 + Ng.xz, max(abs(cN1.z), 0.25) * Ng.y).xzy * b.y +
+        vec3f(cN2.xy * 2.1 + Ng.xy, max(abs(cN2.z), 0.25) * Ng.z) * b.z + Ng * 1e-4
+    );
+    let gMeso  = wcTri(1, P + vec3f(5.7, -8.3, 3.1) * nMacro, Ng, b, 1.0 / 11.8, dPx, dPy);
+    let gMicro = wcTri(1, P, Ng, b, 1.0 / 2.35, dPx, dPy);
+    let crack = smoothstep(0.28, 0.72, nMeso);
+    let mixTex = mix(mix(cAlb, gMeso.alb.rgb, 0.46), gMicro.alb.rgb, 0.34 + 0.26 * crack);
+    let ga = gneiss(mixTex, P, Ng) * 0.88;
+    let gn = normalize(cNrm * 1.05 + gMeso.nrm * 0.90 + gMicro.nrm * 0.80);
     alb += ga * w.x;
     Nm += gn * w.x;
-    rough += mix(0.80, 0.64, crack) * w.x;
+    rough += mix(0.80, 0.60, crack) * w.x;
   }
   if (w.y > 0.01) {
-    let s0 = wcTri(2, P, Ng, b, 1.0 / 3.0, dPx, dPy);
-    let hb = wcVn3(P * 0.7);
-    alb += gneiss(s0.alb.rgb, P, Ng) * mix(0.74, 1.16, hb) * vec3f(1.0, 0.98, 0.95) * w.y;
-    Nm += s0.nrm * w.y;
-    rough += 0.82 * w.y;
+    let sMacro = wcTri(2, P + vec3f(13.1, 7.7, 5.3), Ng, b, 1.0 / 16.5, dPx, dPy);
+    let s0 = wcTri(2, P, Ng, b, 1.0 / 2.9, dPx, dPy);
+    let hb = wcVn3(P * 0.55);
+    alb += gneiss(mix(sMacro.alb.rgb, s0.alb.rgb, 0.55), P, Ng) * mix(0.76, 1.14, hb) * w.y;
+    Nm += normalize(sMacro.nrm * 0.6 + s0.nrm) * w.y;
+    rough += 0.80 * w.y;
   }
   if (w.z > 0.01) {
+    // Rich dark Nordic alpine heather, emerald moss & granite gravel (NOT bright mustard yellow!)
     let m0 = wcTop(3, P, Ng, 1.0 / 2.6, dPx, dPy);
     let m1 = wcTop(3, P + vec3f(11.3, 7.1, 0.0), Ng, 1.0 / 17.5, dPx, dPy);
-    let tint = mix(vec3f(0.84, 0.93, 0.54), vec3f(1.18, 1.02, 0.58), smoothstep(0.3, 0.7, nMeso));
+    let heather = wcFb2(P.xy * 0.085 + vec2f(3.7, 9.1));
+    let tint = mix(vec3f(0.42, 0.56, 0.34), vec3f(0.58, 0.52, 0.34), smoothstep(0.35, 0.75, heather));
     let tuft = wcVn2(P.xy * 3.7);
-    alb += mix(m0.alb.rgb, m1.alb.rgb, 0.32) * tint * mix(0.8, 1.15, tuft) * w.z;
-    Nm += normalize(m0.nrm + vec3f((tuft - 0.5) * 0.3, (wcVn2(P.yx * 3.1) - 0.5) * 0.3, 0.0)) * w.z;
-    rough += 0.90 * w.z;
+    let baseMoss = mix(m0.alb.rgb, m1.alb.rgb, 0.36) * 0.62;
+    alb += baseMoss * tint * mix(0.78, 1.14, tuft) * w.z;
+    Nm += normalize(m0.nrm + vec3f((tuft - 0.5) * 0.28, (wcVn2(P.yx * 3.1) - 0.5) * 0.28, 0.0)) * w.z;
+    rough += 0.88 * w.z;
   }
   if (w.w > 0.01) {
     let sn = wcTop(4, P, Ng, 1.0 / 4.0, dPx, dPy);
@@ -331,23 +360,32 @@ fn fsTerrain(i: WOut) -> FO {
   }
 
   if (wet > 0.001) {
-    let riv = smoothstep(0.55, 0.9, wcVn2(vec2f(P.x * 1.7 + P.y * 1.3, P.z * 0.35 + F.time.x * 2.2)));
-    alb = alb * mix(1.0, 0.42, wet);
-    rough = mix(rough, 0.18, wet);
-    rough = mix(rough, 0.06, wet * riv);
-    Nm = normalize(mix(Nm, Ng, wet * 0.6));
+    // Turbulent rocky mountain stream over dark slate cobbles (broken riffle normals, NEVER a glowing white mirror!)
+    let rip1 = wcVn2(P.xy * vec2f(3.4, 1.9) + vec2f(0.0, -F.time.x * 2.6)) - 0.5;
+    let rip2 = wcVn2(P.xy * vec2f(7.8, 5.1) + vec2f(1.7, -F.time.x * 3.9)) - 0.5;
+    let foam = smoothstep(0.76, 0.95, wcVn2(P.xy * 2.3 + vec2f(0.0, -F.time.x * 1.9))) * smoothstep(0.55, 0.85, wet);
+    let riverBed = vec3f(0.022, 0.027, 0.032) * (0.70 + 0.55 * wcVn2(P.xy * 3.5));
+    alb = mix(alb, mix(alb * 0.42, riverBed, smoothstep(0.35, 0.80, wet)), wet);
+    alb = mix(alb, vec3f(0.20, 0.23, 0.25), foam * 0.45);
+    rough = mix(rough, 0.46, wet);
+    Nm = normalize(Nm + vec3f(rip1 * 0.55, rip2 * 0.55, 0.0) * wet);
   }
 
   let L = F.sunDir.xyz;
-  let sh = shadowWorld(P, Ng, i.lv.x) * wcPilotCast(P);
+  // Micro-horizon rock fracture self-shadowing so bare canyon cliffs have crisp chiseled crag shadows!
+  let microSh = mix(1.0, smoothstep(-0.04, 0.22, dot(Nm, L)), rockW * 0.78);
+  let sh = shadowWorld(P, Ng, i.lv.x) * wcPilotCast(P) * microSh;
   var occ = vec2f(1.0);
   if (distance(P, F.pilotMat[3].xyz) < 9.0) { occ = capsuleOcc(P, Nm, 0u); }
   let nv = max(dot(Nm, V), 1e-4);
   let nl = wcSat(dot(Nm, L));
   let f0 = mix(vec3f(0.035), vec3f(0.02), wet);
   let sunC = F.sunE.rgb * sh;
-  let flatK = 1.0 + 0.25 * (1.0 - wet) * wcSat(dot(V, L)) * (1.0 - nl);
-  let direct = sunC * (alb * WC_INV_PI * nl * flatK + sunSpec(Nm, V, L, f0, rough));
+  let flatK = 1.0 + 0.18 * (1.0 - wet) * wcSat(dot(V, L)) * (1.0 - nl);
+  var terrSpec = sunSpec(Nm, V, L, f0, rough);
+  if (wet > 0.01) { terrSpec = min(terrSpec * 0.22, vec3f(0.025)); }
+  else { terrSpec = min(terrSpec, vec3f(0.045)); }
+  let direct = sunC * (alb * WC_INV_PI * nl * flatK + terrSpec);
   let skyVis = wcSat(i.lv.y);
   let cav = mix(1.0, wcSat(i.lv.z), 0.7) * occ.x;
   let amb = lift(wcEnvIrrad(Nm) * skyVis, P, Nm, sh);
@@ -545,7 +583,7 @@ fn fsTreeShadow(i: TreeShOut) {
   if (i.a.z >= 9.5 && i.a.z < 19.5) {
     let maxL = max(i32(textureNumLayers(tFoliageAlb)) - 1, 0);
     let ly = clamp(i32(round(i.a.w)), 0, maxL);
-    let a = textureSample(tFoliageAlb, sW, i.a.xy, ly).a;
+    let a = textureSampleLevel(tFoliageAlb, sW, i.a.xy, ly, 0.0).a;
     if (a < 0.08 + 0.84 * wcIgn(i.pos.xy)) { discard; }
   }
 }
@@ -568,9 +606,29 @@ fn fsCliff(i: IOut) -> FO {
   let ly = clamp(i32(round(i.a.w)), 0, maxL);
   let M3 = wcFrameOf(P, G, uv);
 
-  let tx = textureSample(tCliffAlb, sW, uv, ly).rgb;
-  let tn = textureSample(tCliffNrm, sW, uv, ly).rgb * 2.0 - 1.0;
-  var N = normalize(M3 * vec3f(tn.xy * 1.35, max(tn.z, 0.15)));
+  let duvX_c = dpdx(uv);
+  let duvY_c = dpdy(uv);
+  let dPX_c = dpdx(P);
+  let dPY_c = dpdy(P);
+  let uvRateX = length(duvX_c) / max(length(dPX_c), 1e-4);
+  let uvRateY = length(duvY_c) / max(length(dPY_c), 1e-4);
+  let stretchW = 1.0 - smoothstep(0.004, 0.018, min(uvRateX, uvRateY));
+  var tx = textureSample(tCliffAlb, sW, uv, ly).rgb;
+  var tn = textureSample(tCliffNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+  if (stretchW > 0.01) {
+    let scT = 1.0 / 11.5;
+    let bT = pow(abs(G), vec3f(4.0));
+    let bS = bT / max(bT.x + bT.y + bT.z, 1e-5);
+    let triAlb = textureSampleGrad(tCliffAlb, sW, P.zy * scT, ly, dPX_c.zy * scT, dPY_c.zy * scT).rgb * bS.x
+               + textureSampleGrad(tCliffAlb, sW, P.xz * scT, ly, dPX_c.xz * scT, dPY_c.xz * scT).rgb * bS.y
+               + textureSampleGrad(tCliffAlb, sW, P.xy * scT, ly, dPX_c.xy * scT, dPY_c.xy * scT).rgb * bS.z;
+    let triNrm = (textureSampleGrad(tCliffNrm, sW, P.zy * scT, ly, dPX_c.zy * scT, dPY_c.zy * scT).rgb * bS.x
+               +  textureSampleGrad(tCliffNrm, sW, P.xz * scT, ly, dPX_c.xz * scT, dPY_c.xz * scT).rgb * bS.y
+               +  textureSampleGrad(tCliffNrm, sW, P.xy * scT, ly, dPX_c.xy * scT, dPY_c.xy * scT).rgb * bS.z) * 2.0 - 1.0;
+    tx = mix(tx, triAlb, stretchW);
+    tn = mix(tn, triNrm, stretchW);
+  }
+  var N = normalize(M3 * vec3f(tn.xy * 1.45, max(tn.z, 0.15)));
   let cav = 0.42 + 0.58 * wcSat(tn.z);
 
   // Close-up < 75 m triplanar rock_face_03 micro-relief overlay
@@ -582,37 +640,39 @@ fn fsCliff(i: IOut) -> FO {
   N = det.xyz;
   let dl = det.w;
 
-  // Unified Nordic gneiss/granite stone calibration + deep crevice darkening
+  // Unified Nordic gneiss/granite stone calibration matching fsTerrain 1:1 in hue & brightness!
   let lu = wcLuma(tx);
-  let deepCrev = smoothstep(0.58, 0.16, lu / 0.23);
-  var alb = min(gneiss(tx, P, N) * (0.76 + 0.28 * i.sd.x) * dl, vec3f(0.62));
-  alb *= 1.0 - 0.48 * deepCrev;
+  let deepCrev = smoothstep(0.36, 0.06, lu / 0.22);
+  var alb = min(gneiss(tx, P, N) * (0.94 + 0.16 * i.sd.x) * dl, vec3f(0.36));
+  alb *= 1.0 - 0.16 * deepCrev;
 
-  // Alpine dust / olive heather / wind-packed snow settling on upward ledges
-  let topLedge = smoothstep(0.62, 0.92, N.z);
+  // Alpine olive heather / moss / high-summit snow settling on upward ledges (matching fsTerrain tundra!)
+  let topLedge = smoothstep(0.68, 0.94, N.z);
   let nTop = wcVn2(P.xy * 0.45);
-  let snowBand = smoothstep(1180.0, 1220.0, P.z - nTop * 20.0);
+  let snowBand = smoothstep(1385.0, 1435.0, P.z - nTop * 24.0);
   let ledgeCol = mix(
-    mix(vec3f(0.24, 0.22, 0.13), vec3f(0.31, 0.25, 0.16), nTop),
-    vec3f(0.78, 0.81, 0.86),
+    mix(vec3f(0.09, 0.11, 0.065), vec3f(0.14, 0.13, 0.085), nTop),
+    vec3f(0.76, 0.79, 0.84),
     snowBand
   );
-  alb = mix(alb, ledgeCol, topLedge * mix(0.52, 0.82, snowBand));
+  alb = mix(alb, ledgeCol, topLedge * mix(0.45, 0.80, snowBand));
 
   let nl = wcSat(dot(N, L));
-  let sh = shadowWorld(P, G, i.light.w) * wcPilotCast(P) * step(-0.06, dot(G, L));
+  let microSh = smoothstep(-0.05, 0.18, dot(N, L));
+  let sh = shadowWorld(P, G, i.light.w) * wcPilotCast(P) * microSh;
   let nv = max(dot(N, V), 0.03);
-  let envN = wcEnvIrrad(N);
-  let envG = wcEnvIrrad(G);
-  let dirK = clamp(wcLuma(envN) / max(wcLuma(envG), 1e-4), 0.45, 1.85);
-  let hasBaked = wcLuma(i.light.rgb) > 0.005;
-  let baseAmb = select(envN, i.light.rgb, hasBaked);
-  let li = lift(baseAmb, P, N, sh);
-  let am = alb * li * dirK * cav * (1.0 + 0.52 * (1.0 - sh));
-  let rough = mix(0.80, 0.56, topLedge * snowBand);
+  // Match fsTerrain's exact wcEnvIrrad(N) * skyVis + multiBounceAO lighting model so cliff scans fuse seamlessly into walls!
+  let skyVis = clamp(0.52 + 0.36 * N.z + 0.14 * wcLuma(i.light.rgb), 0.32, 0.95);
+  let li = lift(wcEnvIrrad(N) * skyVis, P, N, sh);
+  let cavAO = mix(0.68, 1.0, wcSat(tn.z));
+  let am = alb * li * multiBounceAO(cavAO, alb);
+  let rough = mix(0.78, 0.56, topLedge * snowBand);
   let f0 = vec3f(0.035);
-  let direct = (alb * WC_INV_PI * nl + sunSpec(N, V, L, f0, rough)) * E * sh;
-  let env = wcEnvSpec(reflect(-V, N), rough) * envBRDF(f0, rough, nv) * cav * 0.72;
+  let cliffSpec = min(sunSpec(N, V, L, f0, rough), vec3f(0.045));
+  let direct = (alb * WC_INV_PI * nl + cliffSpec) * E * sh;
+  let ao = skyVis * cavAO;
+  let specOcc = wcSat(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao);
+  let env = wcEnvSpec(reflect(-V, N), rough) * envBRDF(f0, rough, nv) * specOcc;
   let c = direct + am + env;
 
   let ambShare = wcSat(wcLuma(am + env) / max(wcLuma(c), 1e-5));
@@ -659,7 +719,7 @@ fn fsRock(i: IOut) -> FO {
   var alb = gneiss(tx, P, N) * (0.78 + 0.34 * fract(i.sd.x * 7.3)) * det.w;
   // Ledge dust / alpine moss / snow on top, dark ground-contact cavity at foot
   let topW = smoothstep(0.42, 0.92, N.z);
-  let snowBand = smoothstep(1180.0, 1215.0, P.z);
+  let snowBand = smoothstep(1385.0, 1435.0, P.z);
   let topCol = mix(vec3f(0.26, 0.23, 0.15), vec3f(0.76, 0.79, 0.84), snowBand);
   alb = mix(alb, topCol, topW * 0.42);
   let footCav = 1.0 - 0.52 * smoothstep(0.22, -0.48, G.z);
@@ -717,6 +777,8 @@ fn fsMisc(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   var f0 = vec3f(0.04);
   var trans = vec3f(0.0);
   var glow = 1.0;
+  let duvX = dpdx(uv) * F.camUp.w;
+  let duvY = dpdy(uv) * F.camUp.w;
 
   if (abs(kind - 9.3) < 0.08) {
     // Animated backlit windsock: vibrant orange & white nylon bands
@@ -733,8 +795,8 @@ fn fsMisc(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   } else if (abs(kind - 2.0) < 0.25) {
     // Weathered timber planks (launch platform, pier, guard posts)
     let ly = clamp(select(3, i32(round(i.a.w)), i.a.w > 0.5), 0, maxL);
-    let tx = textureSample(tPropAlb, sW, uv, ly).rgb;
-    let tn = textureSample(tPropNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+    let tx = textureSampleGrad(tPropAlb, sW, uv, ly, duvX, duvY).rgb;
+    let tn = textureSampleGrad(tPropNrm, sW, uv, ly, duvX, duvY).rgb * 2.0 - 1.0;
     N = normalize(M3 * vec3f(tn.xy * 1.15, max(tn.z, 0.2)));
     let silver = smoothstep(0.35, 0.78, wcFb2(P.xy * 1.8 + vec2f(P.z * 0.6)));
     alb = mix(tx, vec3f(wcLuma(tx)) * vec3f(0.95, 0.93, 0.90), silver * 0.45) * (0.82 + 0.30 * i.sd.x);
@@ -742,8 +804,8 @@ fn fsMisc(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   } else if (abs(kind - 2.5) < 0.25) {
     // Rusty / galvanized steel beams & guardrails
     let ly = clamp(select(4, i32(round(i.a.w)), i.a.w > 0.5), 0, maxL);
-    let tx = textureSample(tPropAlb, sW, uv, ly).rgb;
-    let tn = textureSample(tPropNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+    let tx = textureSampleGrad(tPropAlb, sW, uv, ly, duvX, duvY).rgb;
+    let tn = textureSampleGrad(tPropNrm, sW, uv, ly, duvX, duvY).rgb * 2.0 - 1.0;
     N = normalize(M3 * vec3f(tn.xy * 1.1, max(tn.z, 0.2)));
     let rust = smoothstep(0.48, 0.76, wcFb2(P.xy * 1.4 + vec2f(P.z * 1.2)) + (tx.r - tx.b) * 0.7);
     alb = mix(tx * 0.35, vec3f(0.18, 0.075, 0.032) * (0.7 + 0.6 * wcLuma(tx)), rust);
@@ -759,8 +821,8 @@ fn fsMisc(i: IOut, @builtin(front_facing) ff: bool) -> FO {
       glow = 1.65;
     } else if (sub == 2) {
       let woodLy = clamp(3, 0, maxL);
-      let wTx = textureSample(tPropAlb, sW, uv * vec2f(2.0, 2.0), woodLy).rgb;
-      let wTn = textureSample(tPropNrm, sW, uv * vec2f(2.0, 2.0), woodLy).rgb * 2.0 - 1.0;
+      let wTx = textureSampleGrad(tPropAlb, sW, uv * vec2f(2.0, 2.0), woodLy, duvX * 2.0, duvY * 2.0).rgb;
+      let wTn = textureSampleGrad(tPropNrm, sW, uv * vec2f(2.0, 2.0), woodLy, duvX * 2.0, duvY * 2.0).rgb * 2.0 - 1.0;
       N = normalize(M3 * vec3f(wTn.xy * 0.9, max(wTn.z, 0.25)));
       let trim = step(0.455, abs(uv.x - 0.5));
       let plank = 0.86 + 0.24 * smoothstep(0.06, 0.18, fract(uv.x * 10.0));
@@ -814,13 +876,13 @@ fn wcNordicNeedleColor(tx: vec3f, uv: vec2f, seed: f32) -> vec3f {
 @fragment
 fn fsTreeZ(i: IOut) {
   wcFragPx = i.pos.xy;
-  if (i.a.z >= 19.5) { return; } // opaque trunk/bark writes depth directly
   let P = i.P;
   let V = normalize(F.camPos.xyz - P);
   let uv = i.a.xy;
   let gx = dpdx(uv) * F.camUp.w;
   let gy = dpdy(uv) * F.camUp.w;
   let G = normalize(cross(dpdx(P), dpdy(P)) + vec3f(0.0, 0.0, 1e-5));
+  if (i.a.z >= 19.5) { return; } // opaque trunk/bark writes depth directly
   let maxL = max(i32(textureNumLayers(tFoliageAlb)) - 1, 0);
   let ly = clamp(i32(round(i.a.w)), 0, maxL);
   let mo = smoothstep(1.5, 9.0, length(wcVel(i.cur, i.prv) * F.res.xy) * 0.5);
@@ -835,7 +897,7 @@ fn fsTreeZ(i: IOut) {
     let brk = wcVn2(uv * 220.0 + vec2f(i.sd.x * 31.0));
     cov *= mix(0.82 + 0.36 * brk, 1.0, smoothstep(0.1, 0.8, mip));
   }
-  let thr = mix(0.40, mix(0.20 + 0.46 * noiseT(i.pos.xy), 0.32 + 0.14 * noiseT(i.pos.xy), mo), wcSat(mip * 0.7 + 0.15));
+  let thr = mix(0.46, mix(0.32 + 0.38 * noiseT(i.pos.xy), 0.40 + 0.12 * noiseT(i.pos.xy), mo), wcSat(mip * 0.65 + 0.15));
   if (cov < thr) { discard; }
 }
 
@@ -899,15 +961,16 @@ fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   let S = normalize(N * 0.62 + crownN * 0.55);
   let selfSh = mix(1.0, 0.32 + 0.68 * smoothstep(-0.65, 0.42, dot(crownN, L)), wh);
 
-  let alb = wcNordicNeedleColor(t.rgb, uv, seed) * 0.92;
-  let tr = alb * vec3f(0.95, 1.12, 0.48);
-  let ao = clamp(q.z * 1.35, 0.16, 1.0);
-  let thin = smoothstep(0.28, 0.92, 1.0 - abs(dot(normalize(i.N), V)));
+  let alb = clamp(wcNordicNeedleColor(t.rgb, uv, seed) * vec3f(0.76, 0.86, 0.68), vec3f(0.012), vec3f(0.16));
+  let tr = alb * vec3f(1.25, 1.35, 0.48);
+  let ao = clamp(q.z * 1.25, 0.22, 1.0) * (0.55 + 0.45 * wcSat((P.z - i.sd.w) / max(8.0 * i.sd.y, 2.0)));
+  let thin = smoothstep(0.22, 0.88, 1.0 - abs(dot(normalize(i.N), V)));
   let sh = shadowWorld(P, vec3f(0.0, 0.0, 1.0), i.light.w) * wcPilotCast(P);
   let nl = dot(N, L);
 
-  let baseAmb = select(wcEnvIrrad(normalize(S + vec3f(0.0, 0.0, 0.35))), i.light.rgb, wcLuma(i.light.rgb) > 0.005);
-  let am = alb * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.45), (1.0 - sh) * 0.55);
+  let skyFill = wcEnvIrrad(normalize(S + vec3f(0.0, 0.0, 0.65)));
+  let baseAmb = mix(skyFill, select(skyFill, i.light.rgb, wcLuma(i.light.rgb) > 0.005), 0.55);
+  let am = alb * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.62), 0.55);
   let Es = E * sh * selfSh;
   var c = (alb * wcSat(dot(S, L) * 0.85 + 0.15) * smoothstep(-0.35, 0.25, nl) * 1.30
          + tr * wcSat(-nl * 0.8 + 0.25) * mix(0.55, 1.05, thin)
@@ -1161,7 +1224,7 @@ fn fsSea(i: SOut) -> FO {
   var foam = crest * smoothstep(0.25, 0.85, gust) * (0.55 + 0.45 * wcVn2(P.xy * 0.9 + vec2f(t * 0.3)));
   let su = wcTrackSU(P);
   let dShore = wcHalfWidth(su.x) * 0.88 - abs(su.y);
-  var surf = exp(-max(dShore, 0.0) / 7.0) * (0.55 + 0.45 * sin(dShore * 0.75 - t * 1.7));
+  var surf = exp(-max(dShore, 0.0) / 7.0) * (0.55 + 0.45 * sin(dShore * 0.75 - t * 1.7)) * (1.0 - smoothstep(3920.0, 4280.0, P.y));
   var R = reflect(-V, N);
   R = normalize(vec3f(R.xy, max(R.z, 0.015)));
   let L = F.sunDir.xyz;
@@ -1230,13 +1293,15 @@ fn vsWaterfall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     o.flow = 0.0;
     return o;
   }
-  let sTop = top.y;
-  var outward = vec2f(wcSpineX(sTop) - top.x, 0.0);
-  outward = select(vec2f(1.0, 0.0), normalize(outward), abs(outward.x) > 1e-3);
+  let suTop = wcTrackSU(top.xyz);
+  let dxS = wcSpineDx(suTop.x);
+  let ilS = inverseSqrt(dxS * dxS + 1.0);
+  let rightS = vec2f(ilS, -dxS * ilS);
+  let outward = rightS * select(1.0, -1.0, suTop.y > 0.0);
   let across = vec2f(-outward.y, outward.x);
   let v = uv.y;
-  let width = top.w * (0.7 + 0.9 * v);
-  let ctr = mix(top.xyz, bot.xyz, v) + vec3f(outward * top.w * 0.6 * sqrt(v), 0.0);
+  let width = top.w * (0.65 + 1.05 * v);
+  let ctr = mix(top.xyz, bot.xyz, v) + vec3f(outward * top.w * 0.72 * sqrt(v), 0.0);
   let P = ctr + vec3f(across * (uv.x - 0.5) * 2.0 * width, 0.0);
   o.pos = F.vp * vec4f(P, 1.0);
   o.P = P;
@@ -1259,14 +1324,17 @@ fn fsWaterfall(i: WfOut) -> FO {
   let t = F.time.x;
   let x = i.uv.x;
   let v = i.uv.y;
-  let fall = sqrt(v) * 9.0 - t * 1.4 * i.flow;
-  let s1 = wcVn2(vec2f(x * 34.0, fall * 6.0));
-  let s2 = wcVn2(vec2f(x * 90.0 + 7.0, fall * 15.0));
-  let edge = smoothstep(0.0, 0.18, x) * (1.0 - smoothstep(0.82, 1.0, x));
-  let curtain = wcSat((s1 * 0.65 + s2 * 0.45 - 0.35) * 1.8) * edge * (1.0 - 0.5 * smoothstep(0.85, 1.0, v));
-  let mistN = wcVn2(vec2f(x * 5.0 + t * 0.3, v * 6.0 - t * 0.8));
-  let mist = smoothstep(0.55, 1.0, v) * (0.35 + 0.4 * mistN) * smoothstep(0.0, 0.35, x) * (1.0 - smoothstep(0.65, 1.0, x));
-  let alpha = wcSat(curtain * 0.85 + mist * 0.6) * smoothstep(0.0, 0.03, v);
+  let warp = (wcFb2(vec2f(x * 4.5, v * 3.5 - t * 0.45)) - 0.5) * (0.08 + 0.18 * v);
+  let xw = x + warp;
+  let fall = pow(v, 0.62) * 8.5 - t * 1.55 * i.flow;
+  let plume = wcFb2(vec2f(xw * 14.0, fall * 2.4));
+  let fine = wcVn2(vec2f(xw * 48.0 + 7.0, fall * 9.5));
+  let edge = smoothstep(0.04, 0.28, xw) * (1.0 - smoothstep(0.72, 0.96, xw));
+  let breakUp = mix(1.0, 0.45 + 0.55 * plume, smoothstep(0.15, 0.85, v));
+  let curtain = wcSat((plume * 0.68 + fine * 0.38 - 0.34) * 1.75) * edge * breakUp * (1.0 - 0.68 * smoothstep(0.78, 1.0, v));
+  let mistN = wcFb2(vec2f(x * 3.8 + t * 0.22, v * 4.2 - t * 0.55));
+  let mist = smoothstep(0.48, 0.95, v) * (1.0 - 0.45 * smoothstep(0.92, 1.0, v)) * (0.28 + 0.52 * mistN) * smoothstep(0.0, 0.38, x) * (1.0 - smoothstep(0.62, 1.0, x));
+  let alpha = wcSat(curtain * 0.72 + mist * 0.48) * smoothstep(0.0, 0.07, v);
   let V = normalize(F.camPos.xyz - P);
   let L = F.sunDir.xyz;
   let mu = dot(-V, L);

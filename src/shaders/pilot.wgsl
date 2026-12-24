@@ -248,11 +248,11 @@ fn fsPilot(i: POut) -> FO {
 
     m.alb = mix(base, vec3f(0.46, 0.44, 0.40), cell.y * 0.65);
     m.rough = mix(0.56, 0.48, isLeading) + 0.10 * rip.z;
-    m.sheen = mix(vec3f(0.055, 0.058, 0.064), vec3f(0.28, 0.095, 0.042), isLeading);
+    m.sheen = mix(vec3f(0.008, 0.009, 0.011), vec3f(0.09, 0.030, 0.012), isLeading);
     m.aniso = 0.55;
-    // Pressurized single-layer nylon translucency (stronger in ember leading cells, blocked at internal ribs)
-    let ribBlock = 1.0 - 0.72 * cell.w;
-    m.trans = mix(vec3f(0.08, 0.085, 0.095), vec3f(0.72, 0.22, 0.045), isLeading) * ribBlock * 0.82;
+    // Pressurized nylon translucency ONLY in ember leading-edge cells (double-wall charcoal stays opaque!)
+    let ribBlock = 1.0 - 0.78 * cell.w;
+    m.trans = mix(vec3f(0.003, 0.003, 0.004), vec3f(0.46, 0.13, 0.024), isLeading) * ribBlock * 0.65;
     m.fuzz = 1.0;
     m.cavity = (1.0 - 0.48 * cell.w * infl) * (1.0 - 0.5 * smoothstep(0.15, 0.6, i.misc.y)) * (1.0 - 0.35 * cr.y);
     m.hgt = cr.x - 0.0007 * cell.w - 0.00045 * cell.y + 0.00035 * pipeMask;
@@ -272,7 +272,7 @@ fn fsPilot(i: POut) -> FO {
     base = mix(base * (1.0 - 0.09 * rip.z), cPiping, trim * 0.78) * (1.0 - 0.32 * seam);
     m.alb = mix(base, vec3f(0.42, 0.40, 0.36), stLine * 0.55);
     m.rough = mix(0.72, 0.38, trim);
-    m.sheen = mix(vec3f(0.055, 0.058, 0.062), vec3f(0.24, 0.08, 0.035), shoulderGusset);
+    m.sheen = mix(vec3f(0.008, 0.009, 0.010), vec3f(0.08, 0.026, 0.010), shoulderGusset);
     m.fuzz = 0.85;
     m.cavity = 1.0 - 0.28 * seam - 0.25 * cr.y;
     m.hgt = cr.x - 0.0008 * seam + 0.0003 * trim;
@@ -354,7 +354,7 @@ fn fsPilot(i: POut) -> FO {
 
   // Apply micro-seam / crease bump normal
   var N = m.N;
-  if (abs(m.hgt) > 1e-6) { N = wcBump(P, N, m.hgt); }
+  N = wcBump(P, N, m.hgt);
   if (dot(N, V) < 0.02) { N = normalize(N + V * (0.02 - dot(N, V))); }
 
   // ---- Direct sun + Jimenez multiscatter sheen
@@ -370,7 +370,11 @@ fn fsPilot(i: POut) -> FO {
   if (m.aniso > 0.0) {
     specS = mix(specS, wcAnisoSpec(N, m.T, V, L, m.f0, m.rough, 0.7), m.aniso * 0.6);
   }
-  let sheenS = m.sheen * wcCharlie(m.rough, nh) * wcAshikhmin(nlSat, nv) * nlSat;
+  // Matte woven ripstop cloth (m.coat == 0) has NO smooth-plastic grazing mirror Fresnel peak when flying into the sun;
+  // clamp cloth specular strictly to subtle yarn sheen while keeping full mirror specular on coated carbon helmet/visor!
+  let clothSpec = min(specS * 0.045, vec3f(0.014));
+  specS = mix(clothSpec, specS, m.coat);
+  let sheenS = min(m.sheen * wcCharlie(m.rough, nh) * wcAshikhmin(nlSat, nv) * nlSat, m.sheen * 0.85);
   let wrapCloth = select(nlSat, pow(wcSat((nl + 0.08) / 1.08), 1.35) * 1.06, part <= 2u || part == 7u);
   var direct = sunC * (m.alb * WC_INV_PI * wrapCloth + specS + sheenS);
 
@@ -381,22 +385,21 @@ fn fsPilot(i: POut) -> FO {
     direct += sunC * m.trans * WC_INV_PI * (0.42 * back + 1.85 * glow);
   }
 
-  // Grazing backlit 3 mm fabric outline fire (low-sun RIDER silhouette rim glow)
+  // True 2-pixel silhouette rim fuzz ONLY on high-curvature limb/wing edges (NEVER across flat prone dorsal back!)
   let bk = pow(wcSat(0.5 - 0.5 * dot(V, L)), 2.0);
+  let gv = dot(Ng, V);
+  let gg = vec2f(dpdx(gv), dpdy(gv));
   if (m.fuzz > 0.01 && bk * sh > 0.002) {
-    let gv = dot(Ng, V);
-    let gg = vec2f(dpdx(gv), dpdy(gv));
     let gl = max(length(gg), 1e-4);
     let ol = 0.5 * abs(gv) / gl;
-    let along = smoothstep(0.006, 0.030, gl);
+    // Require high screen-space normal gradient gl > 0.065 so flat horizontal back/legs (gl < 0.03) get ZERO washout!
+    let along = smoothstep(0.065, 0.160, gl);
     let pxW = max(dist * F.camRight.w, 1e-5);
-    let lw = 0.0030 / pxW;
-    let ln = ol / clamp(lw, 1.6, 3.0);
-    let outlineFire = exp(-ln * ln) * min(lw * lw, 1.0) * clamp(lw, 1.0, 1.6) / 1.6 * along;
-    let edge = wcSat(1.0 - max(gv, nv * 0.82));
-    let lint = 0.62 + 0.76 * (wcVn2(vec2f((q.x + q.y) * 430.0, (q.z - q.y) * 390.0)) - 0.5) * smoothstep(0.004, 0.0015, pxW);
-    let fireTint = mix(vec3f(1.35, 1.08, 0.78), vec3f(1.85, 0.62, 0.24), smoothstep(0.08, 0.35, m.alb.r - m.alb.b));
-    direct += fireTint * sunC * (outlineFire * 0.85 + 0.032 * edge * edge * edge * edge) * lint * smoothstep(-0.48, 0.18, nl) * bk * bk * m.fuzz;
+    let lw = clamp(0.0024 / pxW, 0.9, 1.8);
+    let ln = ol / lw;
+    let outlineFire = exp(-ln * ln * 1.6) * along;
+    let fireTint = mix(vec3f(0.95, 0.76, 0.54), vec3f(1.45, 0.48, 0.16), smoothstep(0.08, 0.35, m.alb.r - m.alb.b));
+    direct += fireTint * sunC * (outlineFire * 0.14) * smoothstep(-0.45, 0.15, nl) * bk * bk * m.fuzz;
   }
 
   // Dual-layer clearcoat (carbon helmet & dark-iridium visor)
@@ -419,7 +422,7 @@ fn fsPilot(i: POut) -> FO {
     let shDot = dot(normalize(L.xy + vec2f(1e-4, 0.0)), N.xy);
     amb = mix(amb, vec3f(wcLuma(amb)) * vec3f(0.90, 1.0, 1.18), ag * 0.55 * wcSat(-shDot * 1.3 + 0.1));
     let glWrap = wcSat(shDot * 0.62 + 0.55);
-    amb += upS * vec3f(1.38, 1.02, 0.64) * 1.9 * ag * glWrap * glWrap * (0.75 - 0.25 * N.z) * (0.35 + 0.65 * ao);
+    amb += upS * vec3f(1.25, 0.96, 0.66) * 0.55 * ag * glWrap * glWrap * (0.75 - 0.25 * N.z) * (0.35 + 0.65 * ao);
     amb *= 1.0 + 0.32 * ag / (1.0 + 4.0 * wcLuma(amb) / uL);
   }
   var ambD = m.alb * (amb * multiBounceAO(ao, m.alb) + keyL * wcSat(dot(N, keyD)) * 0.58 * ao);
@@ -429,8 +432,10 @@ fn fsPilot(i: POut) -> FO {
   let envP = softLight(rival, P, R);
   let gloss = 1.0 - smoothstep(0.15, 0.55, m.rough);
   let specOcc = wcSat(ao * 1.2) * mix(1.0, occ.y, 0.5);
-  var envC = mix(envP, wcCanyonEnv(R, m.rough, P), gloss) * envBRDF(m.f0, m.rough, nv) * specOcc
-           + m.sheen * envP * (0.28 + 0.72 * pow(1.0 - nv, 3.0)) * ao;
+  let clothEnvBRDF = min(envBRDF(m.f0, m.rough, nv), vec3f(0.042));
+  let surfBRDF = mix(clothEnvBRDF, envBRDF(m.f0, m.rough, nv), m.coat);
+  var envC = mix(envP, wcCanyonEnv(R, m.rough, P), gloss) * surfBRDF * specOcc * mix(0.35, 1.0, m.coat)
+           + m.sheen * envP * (0.18 + 0.28 * pow(1.0 - nv, 3.0)) * ao;
   if (m.coat > 0.0) {
     let Rc = reflect(-V, Ng);
     let nvc = max(dot(Ng, V), 1e-4);
