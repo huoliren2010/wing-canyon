@@ -87,7 +87,7 @@ export function idealFlightZ(s) {
 export function canyonFloorZ(s) {
   // High rocky talus gorge floor dropping below ideal flight line by 28..75m, plunging into Z=0 fjord water past s=2350m
   const zId = idealFlightZ(s);
-  const clearance = mix(32, 68, 0.5 + 0.5 * sin(s * 0.0043 - 0.8)) - 14 * exp(-((s - 1920) / 140) ** 2);
+  const clearance = mix(32, 68, 0.5 + 0.5 * sin(s * 0.0043 - 0.8)) - 14 * exp(-(((s - 1920) / 140) ** 2));
   const seaDrop = 260 * smoothstep(2250, 2750, s);
   return max(0, zId - clearance - seaDrop);
 }
@@ -95,7 +95,7 @@ export function canyonFloorZ(s) {
 export function canyonHalfWidth(s) {
   // Narrows through granite slots (34m half-width at Needle s=1920), opens wide into fjord bay (>260m past s=3100)
   const base = mix(52, 78, 0.5 + 0.5 * cos(s * 0.0031));
-  const slot = -21 * exp(-((s - 980) / 190) ** 2) - 24 * exp(-((s - 1920) / 160) ** 2);
+  const slot = -21 * exp(-(((s - 980) / 190) ** 2)) - 24 * exp(-(((s - 1920) / 160) ** 2));
   const fjordOpen = 240 * smoothstep(2700, 3700, s);
   return max(26, base + slot + fjordOpen);
 }
