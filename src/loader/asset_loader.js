@@ -1,0 +1,624 @@
+// Wing Canyon — Resilient GitHub-Pages-safe streaming AssetLoader.
+// Guarantees relative URL resolution under subpath deployments (e.g. /wing-canyon/),
+// byte-accurate ReadableStream progress, exponential-backoff retries, AbortController
+// timeouts, RGB9E5 base64 probe decoding, binary section slicing, and ImageBitmap loading.
+
+import { RUN_CONFIGS } from '../track_path.js';
+
+const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+const TEXT_DECODER = new TextDecoder('utf-8');
+const RGB9E5_BIAS = 15;
+const RGB9E5_MANTISSA_BITS = 9;
+const RGB9E5_SCALE_EXP_OFFSET = RGB9E5_BIAS + RGB9E5_MANTISSA_BITS; // 24
+
+const TYPED_ARRAY_CTORS = Object.freeze({
+  float32: Float32Array,
+  f32: Float32Array,
+  Float32Array: Float32Array,
+  uint32: Uint32Array,
+  u32: Uint32Array,
+  Uint32Array: Uint32Array,
+  int32: Int32Array,
+  i32: Int32Array,
+  Int32Array: Int32Array,
+  uint16: Uint16Array,
+  u16: Uint16Array,
+  Uint16Array: Uint16Array,
+  int16: Int16Array,
+  i16: Int16Array,
+  Int16Array: Int16Array,
+  uint8: Uint8Array,
+  u8: Uint8Array,
+  Uint8Array: Uint8Array,
+  int8: Int8Array,
+  i8: Int8Array,
+  Int8Array: Int8Array,
+  float16: Uint16Array,
+  f16: Uint16Array
+});
+
+const MIME_BY_EXT = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml'
+});
+
+function defaultBaseUri() {
+  if (typeof globalThis.document === 'object' && globalThis.document?.baseURI) {
+    return globalThis.document.baseURI;
+  }
+  if (typeof globalThis.location === 'object' && globalThis.location?.href) {
+    return globalThis.location.href;
+  }
+  return new URL('../../', import.meta.url).href;
+}
+
+function normalizeBaseUri(baseUri) {
+  const raw = baseUri || defaultBaseUri();
+  const u = new URL(raw);
+  if (u.protocol === 'http:' || u.protocol === 'https:') {
+    const lastSeg = u.pathname.slice(u.pathname.lastIndexOf('/') + 1);
+    if (!u.pathname.endsWith('/') && lastSeg !== '' && !lastSeg.includes('.')) {
+      u.pathname += '/';
+    }
+  }
+  return u.href;
+}
+
+/**
+ * Resolve an asset path safely relative to a document/subpath base URI.
+ * Leading single slashes are rewritten to `./` so deployments under
+ * `https://<user>.github.io/<repo>/` never escape to the domain root.
+ */
+export function resolveAssetUrl(relPath, baseUri, { allowLeadingSlash = true } = {}) {
+  if (typeof relPath !== 'string' || relPath.trim() === '') {
+    throw new TypeError(`AssetLoader.resolveAssetUrl: expected non-empty string path, got ${typeof relPath}`);
+  }
+  const trimmed = relPath.trim();
+  if (trimmed.startsWith('//')) {
+    throw new Error(`AssetLoader.resolveAssetUrl: protocol-relative URL is not allowed: "${trimmed}"`);
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return new URL(trimmed).href;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    throw new Error(`AssetLoader.resolveAssetUrl: unsupported URL scheme in "${trimmed}"`);
+  }
+
+  let relative = trimmed;
+  if (relative.startsWith('/')) {
+    if (!allowLeadingSlash) {
+      throw new Error(`AssetLoader.resolveAssetUrl: root-slash asset path breaks subpath hosting: "${trimmed}"`);
+    }
+    relative = `./${relative.replace(/^\/+/, '')}`;
+  } else if (!relative.startsWith('./') && !relative.startsWith('../')) {
+    relative = `./${relative}`;
+  }
+
+  return new URL(relative, normalizeBaseUri(baseUri)).href;
+}
+
+function base64ToBytes(b64) {
+  if (typeof b64 !== 'string') {
+    throw new TypeError('decodeRgb9e5Base64: expected base64 string');
+  }
+  const clean = b64.replace(/\s+/g, '');
+  if (clean.length === 0) return new Uint8Array(0);
+  if (typeof Buffer === 'function' && typeof Buffer.from === 'function') {
+    const buf = Buffer.from(clean, 'base64');
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength).slice();
+  }
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  throw new Error('No base64 decoder available in this runtime');
+}
+
+/**
+ * Decode a single packed RGB9E5 unsigned 32-bit value (GL/WebGPU shared exponent).
+ * Layout: R[0..8], G[9..17], B[18..26], shared E[27..31] with bias 15 and N=9.
+ */
+export function decodeRgb9e5U32(u32, out = null, offset = 0) {
+  const u = u32 >>> 0;
+  const r = u & 0x1ff;
+  const g = (u >>> 9) & 0x1ff;
+  const b = (u >>> 18) & 0x1ff;
+  const e = (u >>> 27) & 0x1f;
+  const scale = 2 ** (e - RGB9E5_SCALE_EXP_OFFSET);
+  const rv = r * scale;
+  const gv = g * scale;
+  const bv = b * scale;
+  if (out) {
+    out[offset] = rv;
+    out[offset + 1] = gv;
+    out[offset + 2] = bv;
+    return out;
+  }
+  return [rv, gv, bv];
+}
+
+/**
+ * Decode little-endian RGB9E5 uint32 words from a base64 string into a Float32Array (RGB triples).
+ */
+export function decodeRgb9e5Base64(b64) {
+  const bytes = base64ToBytes(b64);
+  if (bytes.byteLength % 4 !== 0) {
+    throw new RangeError(`decodeRgb9e5Base64: byte length ${bytes.byteLength} is not divisible by 4`);
+  }
+  const count = bytes.byteLength >>> 2;
+  const out = new Float32Array(count * 3);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < count; i++) {
+    decodeRgb9e5U32(dv.getUint32(i * 4, true), out, i * 3);
+  }
+  return out;
+}
+
+/**
+ * Decode a `probes_<run>.json` payload carrying `rgb9e5_u32_b64` into Float32Array RGB data
+ * compatible with `ProbeField` in `src/gpu/renderer.js`.
+ */
+export function decodeProbesJson(json) {
+  if (!json || typeof json !== 'object') {
+    throw new TypeError('decodeProbesJson: expected JSON object');
+  }
+  if (typeof json.rgb9e5_u32_b64 === 'string') {
+    const data = decodeRgb9e5Base64(json.rgb9e5_u32_b64);
+    const dims = json.dims || json.size || json.count;
+    if (Array.isArray(dims) && dims.length === 3) {
+      const cells = dims[0] * dims[1] * dims[2];
+      if (cells <= 0) {
+        throw new RangeError(`decodeProbesJson: invalid probe grid dims [${dims.join(', ')}]`);
+      }
+      const expectedDirs = json.directions ?? json.dirsPerProbe;
+      if (typeof expectedDirs === 'number' && data.length !== cells * expectedDirs * 3) {
+        throw new RangeError(
+          `decodeProbesJson: decoded ${data.length} floats, expected ${cells * expectedDirs * 3} for dims [${dims.join(', ')}] x ${expectedDirs} dirs`
+        );
+      }
+      if (data.length % (cells * 3) !== 0) {
+        throw new RangeError(
+          `decodeProbesJson: decoded ${data.length} floats is not divisible by ${cells * 3} (dims [${dims.join(', ')}] x RGB)`
+        );
+      }
+    }
+    return {
+      ...json,
+      format: 'float32-rgb',
+      data
+    };
+  }
+  if (Array.isArray(json.probes)) {
+    const probes = json.probes.map((entry) => {
+      if (entry && typeof entry.rgb9e5_u32_b64 === 'string') {
+        const decoded = decodeRgb9e5Base64(entry.rgb9e5_u32_b64);
+        return { ...entry, c: decoded };
+      }
+      return entry;
+    });
+    return { ...json, probes };
+  }
+  if (json.data) {
+    return {
+      ...json,
+      data: json.data instanceof Float32Array ? json.data : Float32Array.from(Array.isArray(json.data) ? json.data.flat(3) : json.data)
+    };
+  }
+  return { ...json };
+}
+
+function resolveTypedArrayCtor(dtype) {
+  const ctor = TYPED_ARRAY_CTORS[dtype || 'float32'];
+  if (!ctor) {
+    throw new TypeError(`sliceBinarySections: unsupported section dtype "${dtype}"`);
+  }
+  return ctor;
+}
+
+function toArrayBuffer(input) {
+  if (input instanceof ArrayBuffer) return input;
+  if (ArrayBuffer.isView(input)) {
+    return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+  }
+  throw new TypeError('sliceBinarySections: expected ArrayBuffer or TypedArray');
+}
+
+function extractSectionEntries(manifest) {
+  if (Array.isArray(manifest.sections)) {
+    return manifest.sections.map((desc, idx) => {
+      const name = desc?.name || desc?.id || `section_${idx}`;
+      return [name, desc];
+    });
+  }
+  if (manifest.sections && typeof manifest.sections === 'object') {
+    return Object.entries(manifest.sections);
+  }
+  if (Array.isArray(manifest.buffers)) {
+    return manifest.buffers.map((desc, idx) => [desc?.name || desc?.id || `buffer_${idx}`, desc]);
+  }
+  if (manifest.buffers && typeof manifest.buffers === 'object') {
+    return Object.entries(manifest.buffers);
+  }
+  // Direct world.json / flat descriptor fallback (matches renderer.js normalizeWorld)
+  const inferred = [];
+  const vs = manifest.vertexStrideFloats ?? manifest.strideFloats ?? manifest.floatsPerVertex
+    ?? (manifest.vertexStride ? (manifest.vertexStride > 14 ? manifest.vertexStride / 4 : manifest.vertexStride) : 14);
+  if (manifest.vertices && typeof manifest.vertices === 'object') {
+    inferred.push(['vertices', manifest.vertices]);
+  } else {
+    const vc = manifest.vertexCount ?? manifest.numVertices ?? (typeof manifest.vertices === 'number' ? manifest.vertices : null);
+    if (vc != null) {
+      inferred.push(['vertices', {
+        byteOffset: manifest.vertexByteOffset ?? 0,
+        count: vc * vs,
+        dtype: 'float32'
+      }]);
+    }
+  }
+  if (manifest.indices && typeof manifest.indices === 'object') {
+    inferred.push(['indices', manifest.indices]);
+  } else {
+    const ic = manifest.indexCount ?? manifest.numIndices ?? (typeof manifest.indices === 'number' ? manifest.indices : null);
+    if (ic != null) {
+      const vBytes = inferred.find(([n]) => n === 'vertices')?.[1];
+      const defaultIOff = vBytes ? (vBytes.byteOffset + vBytes.count * 4) : 0;
+      inferred.push(['indices', {
+        byteOffset: manifest.indexByteOffset ?? defaultIOff,
+        count: ic,
+        dtype: manifest.indexType || 'uint32'
+      }]);
+    }
+  }
+  return inferred;
+}
+
+/**
+ * Slice a binary blob (`pilot.bin` or `world_<run>.bin`) into typed arrays using
+ * its JSON section manifest (`pilot.json` or `world_<run>.json`).
+ */
+export function sliceBinarySections(rawBuffer, manifest) {
+  const buf = toArrayBuffer(rawBuffer);
+  if (!manifest || typeof manifest !== 'object') {
+    throw new TypeError('sliceBinarySections: expected manifest object');
+  }
+  const declaredTotal = manifest.totalBytes ?? manifest.byteLength;
+  if (typeof declaredTotal === 'number' && buf.byteLength < declaredTotal) {
+    throw new RangeError(
+      `sliceBinarySections: binary truncated (${buf.byteLength} bytes < declared ${declaredTotal} bytes)`
+    );
+  }
+
+  const sections = {};
+  for (const [name, desc] of extractSectionEntries(manifest)) {
+    if (!desc || typeof desc !== 'object') continue;
+    const dtype = desc.dtype ?? desc.type ?? (name === 'indices' || name === 'adj' || name === 'adjOff' ? 'uint32' : 'float32');
+    const Ctor = resolveTypedArrayCtor(dtype);
+    const bpe = Ctor.BYTES_PER_ELEMENT;
+    const byteOffset = desc.byteOffset ?? desc.offset ?? desc.start ?? 0;
+    let byteLength = desc.byteLength ?? desc.bytes;
+    if (byteLength == null) {
+      const elemCount = desc.count ?? desc.length ?? desc.elements;
+      if (elemCount == null) {
+        throw new RangeError(`sliceBinarySections: section "${name}" missing byteLength/count/length`);
+      }
+      byteLength = elemCount * bpe;
+    }
+    if (!Number.isInteger(byteOffset) || byteOffset < 0) {
+      throw new RangeError(`sliceBinarySections: section "${name}" has invalid byteOffset ${byteOffset}`);
+    }
+    if (!Number.isInteger(byteLength) || byteLength < 0) {
+      throw new RangeError(`sliceBinarySections: section "${name}" has invalid byteLength ${byteLength}`);
+    }
+    if (byteOffset + byteLength > buf.byteLength) {
+      throw new RangeError(
+        `sliceBinarySections: section "${name}" [${byteOffset}, ${byteOffset + byteLength}) exceeds buffer length ${buf.byteLength}`
+      );
+    }
+    if (byteLength % bpe !== 0) {
+      throw new RangeError(
+        `sliceBinarySections: section "${name}" byteLength ${byteLength} is not a multiple of ${Ctor.name}.BYTES_PER_ELEMENT (${bpe})`
+      );
+    }
+    // slice() creates a properly aligned standalone ArrayBuffer regardless of byteOffset alignment.
+    sections[name] = new Ctor(buf.slice(byteOffset, byteOffset + byteLength));
+  }
+
+  return { meta: manifest, sections, rawBuffer: buf };
+}
+
+function inferMimeType(relPath) {
+  const clean = relPath.split(/[?#]/, 1)[0];
+  const dot = clean.lastIndexOf('.');
+  if (dot < 0) return 'application/octet-stream';
+  return MIME_BY_EXT[clean.slice(dot).toLowerCase()] || 'application/octet-stream';
+}
+
+function isAbortError(err) {
+  return err?.name === 'AbortError' || err?.code === 'ABORT_ERR';
+}
+
+function isTimeoutError(err) {
+  return err?.name === 'TimeoutError';
+}
+
+function defaultSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+function createHttpError(url, status, statusText) {
+  const err = new Error(`HTTP ${status} ${statusText || ''} while loading ${url}`.trim());
+  err.status = status;
+  err.url = url;
+  err.retryable = RETRYABLE_STATUSES.has(status);
+  return err;
+}
+
+export class AssetLoader {
+  /**
+   * @param {object} [options]
+   * @param {string} [options.baseUri] - Explicit base URI (defaults to document.baseURI).
+   * @param {Function} [options.fetchImpl] - Custom fetch implementation for testing.
+   * @param {Function} [options.createImageBitmapImpl] - Custom createImageBitmap for testing.
+   * @param {Function} [options.onProgress] - Callback `(loadedBytes, totalBytes, phaseLabel)`.
+   * @param {number} [options.retries=3] - Maximum total attempts per request.
+   * @param {number} [options.retryBaseDelayMs=250] - Base exponential backoff delay in ms.
+   * @param {number} [options.timeoutMs=30000] - Per-attempt AbortController timeout in ms.
+   * @param {Function} [options.sleepImpl] - Custom delay helper `(ms, signal) => Promise<void>`.
+   */
+  constructor(options = {}) {
+    this.baseUri = options.baseUri ? normalizeBaseUri(options.baseUri) : null;
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis);
+    this.createImageBitmapImpl = options.createImageBitmapImpl ?? globalThis.createImageBitmap?.bind(globalThis);
+    this.onProgress = typeof options.onProgress === 'function' ? options.onProgress : null;
+    this.retries = Math.max(1, options.retries ?? 3);
+    this.retryBaseDelayMs = Math.max(0, options.retryBaseDelayMs ?? 250);
+    this.timeoutMs = Math.max(1, options.timeoutMs ?? 30000);
+    this.sleepImpl = options.sleepImpl ?? defaultSleep;
+  }
+
+  resolveUrl(relPath, opts) {
+    return resolveAssetUrl(relPath, this.baseUri ?? defaultBaseUri(), opts);
+  }
+
+  async _readStreamWithProgress(res, phaseLabel, onProgress, signal) {
+    const rawTotal = res.headers?.get?.('content-length');
+    const parsedTotal = rawTotal != null ? Number(rawTotal) : 0;
+    let totalBytes = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : 0;
+
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const ab = await res.arrayBuffer();
+      const out = new Uint8Array(ab);
+      const finalTotal = Math.max(totalBytes, out.byteLength);
+      onProgress?.(out.byteLength, finalTotal, phaseLabel);
+      return out;
+    }
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let loadedBytes = 0;
+    let fastBuf = totalBytes > 0 ? new Uint8Array(totalBytes) : null;
+
+    const onAbort = () => {
+      reader.cancel(signal?.reason).catch(() => {});
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        const chunk = value instanceof Uint8Array
+          ? value
+          : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+
+        if (fastBuf && loadedBytes + chunk.byteLength <= fastBuf.byteLength) {
+          fastBuf.set(chunk, loadedBytes);
+        } else {
+          if (fastBuf) {
+            chunks.push(fastBuf.subarray(0, loadedBytes));
+            fastBuf = null;
+          }
+          chunks.push(chunk);
+        }
+        loadedBytes += chunk.byteLength;
+        if (loadedBytes > totalBytes) totalBytes = loadedBytes;
+        onProgress?.(loadedBytes, totalBytes || loadedBytes, phaseLabel);
+      }
+    } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+      reader.releaseLock?.();
+    }
+
+    if (fastBuf) {
+      const finalBytes = loadedBytes === fastBuf.byteLength ? fastBuf : fastBuf.subarray(0, loadedBytes);
+      if (loadedBytes === 0) onProgress?.(0, totalBytes, phaseLabel);
+      return finalBytes;
+    }
+    if (chunks.length === 0) {
+      onProgress?.(0, totalBytes, phaseLabel);
+      return new Uint8Array(0);
+    }
+    if (chunks.length === 1) return chunks[0];
+
+    const out = new Uint8Array(loadedBytes);
+    let cursor = 0;
+    for (const c of chunks) {
+      out.set(c, cursor);
+      cursor += c.byteLength;
+    }
+    return out;
+  }
+
+  async fetchBytes(relPath, options = {}) {
+    if (typeof this.fetchImpl !== 'function') {
+      throw new Error('AssetLoader: fetch implementation is not available');
+    }
+    const url = this.resolveUrl(relPath);
+    const phaseLabel = options.phaseLabel ?? relPath;
+    const onProgress = options.onProgress ?? this.onProgress;
+    const maxAttempts = Math.max(1, options.retries ?? this.retries);
+    const timeoutMs = Math.max(1, options.timeoutMs ?? this.timeoutMs);
+    const baseDelayMs = Math.max(0, options.retryBaseDelayMs ?? this.retryBaseDelayMs);
+    const externalSignal = options.signal ?? null;
+
+    let lastError = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (externalSignal?.aborted) {
+        throw externalSignal.reason || Object.assign(new Error(`Aborted loading ${url}`), { name: 'AbortError' });
+      }
+
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        const tErr = Object.assign(new Error(`Timeout after ${timeoutMs}ms loading ${url}`), { name: 'TimeoutError' });
+        controller.abort(tErr);
+      }, timeoutMs);
+
+      const onExternalAbort = () => {
+        controller.abort(externalSignal.reason || Object.assign(new Error(`Aborted loading ${url}`), { name: 'AbortError' }));
+      };
+      externalSignal?.addEventListener?.('abort', onExternalAbort, { once: true });
+
+      try {
+        const res = await this.fetchImpl(url, {
+          signal: controller.signal,
+          credentials: options.credentials ?? 'same-origin'
+        });
+        if (!res.ok) {
+          throw createHttpError(url, res.status, res.statusText);
+        }
+        return await this._readStreamWithProgress(res, phaseLabel, onProgress, controller.signal);
+      } catch (err) {
+        const effectiveErr = timedOut && !isTimeoutError(err)
+          ? Object.assign(new Error(`Timeout after ${timeoutMs}ms loading ${url}`), { name: 'TimeoutError', cause: err })
+          : err;
+        lastError = effectiveErr;
+
+        // Never retry caller-initiated cancellation or non-retryable HTTP 4xx errors.
+        if (externalSignal?.aborted || (isAbortError(effectiveErr) && !timedOut)) {
+          throw effectiveErr;
+        }
+        if (typeof effectiveErr?.retryable === 'boolean' && !effectiveErr.retryable) {
+          throw effectiveErr;
+        }
+        if (attempt + 1 >= maxAttempts) {
+          break;
+        }
+        const delayMs = baseDelayMs * (2 ** attempt);
+        if (delayMs > 0) {
+          await this.sleepImpl(delayMs, externalSignal);
+        }
+      } finally {
+        clearTimeout(timer);
+        externalSignal?.removeEventListener?.('abort', onExternalAbort);
+      }
+    }
+
+    throw lastError || new Error(`AssetLoader: failed to load ${url}`);
+  }
+
+  async fetchText(relPath, options = {}) {
+    const bytes = await this.fetchBytes(relPath, options);
+    return TEXT_DECODER.decode(bytes);
+  }
+
+  async fetchJson(relPath, options = {}) {
+    const text = await this.fetchText(relPath, options);
+    return JSON.parse(text);
+  }
+
+  async loadProbes(runId = 'fjord', options = {}) {
+    const cfg = RUN_CONFIGS[runId] || RUN_CONFIGS.fjord;
+    const jsonPath = options.probesJson ?? cfg.probesJson;
+    const raw = await this.fetchJson(jsonPath, {
+      ...options,
+      phaseLabel: options.phaseLabel ?? `probes:${cfg.id}`
+    });
+    return decodeProbesJson(raw);
+  }
+
+  async loadPilot(options = {}) {
+    const jsonPath = options.pilotJson ?? 'assets/pilot.json';
+    const manifest = await this.fetchJson(jsonPath, {
+      ...options,
+      phaseLabel: options.phaseLabel ? `${options.phaseLabel}:meta` : 'pilot:meta'
+    });
+    const binPath = options.pilotBin ?? manifest.bin ?? manifest.binary ?? 'assets/pilot.bin';
+    const bytes = await this.fetchBytes(binPath, {
+      ...options,
+      phaseLabel: options.phaseLabel ?? 'pilot:bin'
+    });
+    const sliced = sliceBinarySections(bytes, manifest);
+    return {
+      ...sliced.sections,
+      vertexCount: manifest.vertexCount ?? (sliced.sections.rest ? (sliced.sections.rest.length / 4) | 0 : 0),
+      cageCount: manifest.cageCount ?? (sliced.sections.cageNodes ? (sliced.sections.cageNodes.length / 4) | 0 : 0),
+      anchor: manifest.anchor ?? null,
+      meta: sliced.meta,
+      sections: sliced.sections
+    };
+  }
+
+  async loadWorld(runId = 'fjord', options = {}) {
+    const cfg = RUN_CONFIGS[runId] || RUN_CONFIGS.fjord;
+    const jsonPath = options.worldJson ?? cfg.worldJson;
+    const manifest = await this.fetchJson(jsonPath, {
+      ...options,
+      phaseLabel: options.phaseLabel ? `${options.phaseLabel}:meta` : `world:${cfg.id}:meta`
+    });
+    const binPath = options.worldBin ?? manifest.bin ?? manifest.binary ?? cfg.worldBin;
+    const bytes = await this.fetchBytes(binPath, {
+      ...options,
+      phaseLabel: options.phaseLabel ?? `world:${cfg.id}:bin`
+    });
+    const sliced = sliceBinarySections(bytes, manifest);
+    return {
+      ...sliced.sections,
+      bin: sliced.rawBuffer,
+      json: sliced.meta,
+      meta: sliced.meta,
+      sections: sliced.sections
+    };
+  }
+
+  async loadImageBitmap(relPath, options = {}) {
+    if (typeof this.createImageBitmapImpl !== 'function') {
+      throw new Error('AssetLoader: createImageBitmap is not available in this runtime');
+    }
+    const bytes = await this.fetchBytes(relPath, {
+      ...options,
+      phaseLabel: options.phaseLabel ?? `tex:${relPath}`
+    });
+    const mimeType = options.mimeType ?? inferMimeType(relPath);
+    const blob = new Blob([bytes], { type: mimeType });
+    const bitmapOptions = {
+      ...(options.bitmapOptions || {}),
+      colorSpaceConversion: 'none',
+      premultiplyAlpha: options.premultiplyAlpha ?? 'none'
+    };
+    return this.createImageBitmapImpl(blob, bitmapOptions);
+  }
+}
