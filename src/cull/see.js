@@ -341,8 +341,14 @@ export class InstanceBins {
     let n = 0;
     const push = (lod, lo, hi) => {
       if (hi <= lo) return;
+      if (see) {
+        if (!this.visible(see, lo, hi)) return;
+        while (lo < hi && (this.bins[lo + 1] <= this.bins[lo] || !this.visible(see, lo, lo + 1))) lo++;
+        while (hi > lo && (this.bins[hi] <= this.bins[hi - 1] || !this.visible(see, hi - 1, hi))) hi--;
+        if (hi <= lo) return;
+      }
       const c = this.bins[hi] - this.bins[lo];
-      if (c <= 0 || !this.visible(see, lo, hi)) return;
+      if (c <= 0) return;
       out[n * 3] = lod;
       out[n * 3 + 1] = this.first + this.bins[lo];
       out[n * 3 + 2] = c;

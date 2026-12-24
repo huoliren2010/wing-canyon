@@ -25,7 +25,7 @@
 //              world?{bin,json}|{vertices,indices}, probes?, runId? }
 //    Everything missing falls back to deterministic procedural content.
 
-import { FRAME_FLOATS, F_OFF, VEL_TAG, PILOT_BONES, G1_WORLD_V2_BINDINGS, V2_PROTO_KIND, V2_STRIDES } from '../contracts.js';
+import { FRAME_FLOATS, F_OFF, VEL_TAG, PILOT_BONES, G1_WORLD_V2_BINDINGS, G2_PILOT_V3_BINDINGS, V2_PROTO_KIND, V2_STRIDES } from '../contracts.js';
 import { createTrack, RUN_CONFIGS, idealFlightZ } from '../track_path.js';
 import { See, Sheet, InstanceBins } from '../cull/see.js';
 
@@ -278,6 +278,116 @@ function proceduralLayer(kind, layer, size = 256) {
   return kind === 'alb' ? alb : nrm;
 }
 
+const _suitArtCache = new Map();
+// High-detail 5-layer procedural fallback for @group(2) suitArtAlbArr / suitArtNrmArr:
+// 0 ripstop_wing, 1 cordura_rig, 2 carbon_twill, 3 leather_glove_boot, 4 chest_wing_emblem
+function proceduralSuitArtLayer(kind, layer, size = 128) {
+  const key = `${layer}:${size}`;
+  if (_suitArtCache.has(key)) return _suitArtCache.get(key)[kind];
+  const N = size;
+  const H = new Float32Array(N * N);
+  const A = new Float32Array(N * N * 4);
+  const R = new Float32Array(N * N);
+  const C = new Float32Array(N * N);
+  let strength = 1.6;
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const u = x / N, v = y / N, i = y * N + x;
+      let h = 0.5, r = 0.5, g = 0.5, b = 0.5, al = 1.0, rough = 0.62, cav = 1.0;
+      if (layer === 0) { // ripstop wing nylon weave (orthogonal + 45-deg reinforcement threads)
+        const gx = Math.abs(((u * 16) % 1) - 0.5) * 2;
+        const gy = Math.abs(((v * 16) % 1) - 0.5) * 2;
+        const rx = smooth(0.80, 0.96, gx), ry = smooth(0.80, 0.96, gy);
+        const d1 = smooth(0.84, 0.97, Math.abs((((u + v) * 8) % 1) - 0.5) * 2);
+        const d2 = smooth(0.84, 0.97, Math.abs((((u - v + 4) * 8) % 1) - 0.5) * 2);
+        const thread = Math.max(rx, ry, 0.65 * Math.max(d1, d2));
+        const weave = 0.5 + 0.5 * Math.sin(u * Math.PI * 64) * Math.sin(v * Math.PI * 64);
+        const slub = tfbm(u * 16, v * 16, 16, 3, 101);
+        h = 0.35 + 0.35 * thread + 0.18 * weave + 0.12 * slub;
+        const lum = 0.22 * (0.86 + 0.16 * slub) * (1 - 0.12 * thread);
+        r = g = b = lum;
+        rough = 0.52 + 0.14 * thread;
+        cav = 1.0 - 0.18 * (1 - weave) - 0.14 * thread;
+        strength = 1.8;
+      } else if (layer === 1) { // heavy 1000D Cordura basketweave
+        const bx = Math.floor(u * 32), by = Math.floor(v * 32);
+        const fx = (u * 32) % 1, fy = (v * 32) % 1;
+        const par = ((bx + by) & 1) === 0;
+        const crown = par ? Math.sin(fx * Math.PI) * (0.65 + 0.35 * Math.sin(fy * Math.PI))
+                          : Math.sin(fy * Math.PI) * (0.65 + 0.35 * Math.sin(fx * Math.PI));
+        const n = tfbm(u * 16, v * 16, 16, 3, 113);
+        h = 0.15 + 0.72 * crown + 0.13 * n;
+        const lum = 0.21 * (0.72 + 0.42 * crown) * (0.9 + 0.2 * n);
+        r = g = b = lum;
+        rough = 0.78 - 0.10 * crown;
+        cav = 0.58 + 0.42 * crown;
+        strength = 2.6;
+      } else if (layer === 2) { // 3K 2x2 twill carbon fiber
+        const tx = Math.floor(u * 24), ty = Math.floor(v * 24);
+        const fx = (u * 24) % 1, fy = (v * 24) % 1;
+        const diag = ((tx + ty) & 3) < 2;
+        const tow = diag ? Math.sin(fx * Math.PI) : Math.sin(fy * Math.PI);
+        h = 0.25 + 0.65 * tow;
+        const lum = diag ? (0.16 + 0.14 * tow) : (0.10 + 0.10 * tow);
+        r = lum * 0.96; g = lum; b = lum * 1.05;
+        rough = diag ? 0.24 : 0.34;
+        cav = 0.68 + 0.32 * tow;
+        strength = 1.9;
+      } else if (layer === 3) { // grained goatskin leather & suede
+        const [d1, id] = cell2(u * 14, v * 14, 14, 131);
+        const n = tfbm(u * 24, v * 24, 24, 3, 137);
+        const pebble = clamp(1.0 - d1 * 1.55, 0, 1);
+        h = 0.25 + 0.55 * pebble + 0.20 * n;
+        const lum = 0.22 * (0.76 + 0.36 * pebble + 0.14 * (id - 0.5));
+        r = lum * 1.06; g = lum * 0.98; b = lum * 0.90;
+        rough = 0.50 + 0.24 * (1 - pebble);
+        cav = 0.62 + 0.38 * pebble;
+        strength = 2.2;
+      } else { // 4: crisp Squirrel/Red-Bull expedition wing-chevron & alpine peak print (with alpha)
+        const px = (u - 0.5) * 2.0, py = (v - 0.5) * 2.0;
+        const ax = Math.abs(px);
+        // Swept delta wing chevron + alpine peak silhouette + accent bars
+        const wing1 = smooth(0.06, 0.0, Math.abs((py + 0.18) - ax * 0.62) - 0.11) * smooth(0.82, 0.72, ax);
+        const wing2 = smooth(0.05, 0.0, Math.abs((py - 0.16) - ax * 0.52) - 0.075) * smooth(0.68, 0.58, ax);
+        const peak = smooth(0.04, 0.0, (py + 0.36) + ax * 0.95 - 0.26) * smooth(-0.46, -0.40, py);
+        const bar = smooth(0.04, 0.0, Math.abs(py - 0.48) - 0.045) * smooth(0.42, 0.36, ax);
+        const mask = clamp(Math.max(wing1, wing2, peak, bar), 0, 1);
+        const isWarm = wing2 > 0.3 || bar > 0.3;
+        r = isWarm ? 0.88 : 0.92;
+        g = isWarm ? 0.26 : 0.90;
+        b = isWarm ? 0.04 : 0.84;
+        al = mask;
+        h = 0.5 + 0.25 * mask;
+        rough = 0.46;
+        cav = 1.0;
+        strength = 0.9;
+      }
+      H[i] = h; R[i] = rough; C[i] = cav;
+      A[i * 4] = r; A[i * 4 + 1] = g; A[i * 4 + 2] = b; A[i * 4 + 3] = al;
+    }
+  }
+  const alb = new Uint8Array(N * N * 4), nrm = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const i = y * N + x;
+      const hx = H[y * N + ((x + 1) % N)] - H[y * N + ((x - 1 + N) % N)];
+      const hy = H[((y + 1) % N) * N + x] - H[((y - 1 + N) % N) * N + x];
+      alb[i * 4] = srgbByte(A[i * 4]);
+      alb[i * 4 + 1] = srgbByte(A[i * 4 + 1]);
+      alb[i * 4 + 2] = srgbByte(A[i * 4 + 2]);
+      alb[i * 4 + 3] = Math.round(clamp(A[i * 4 + 3], 0, 1) * 255);
+      const k = strength * N / 128;
+      const n = V3.norm([-hx * k * 3.5, -hy * k * 3.5, 1]);
+      nrm[i * 4] = Math.round((n[0] * 0.5 + 0.5) * 255);
+      nrm[i * 4 + 1] = Math.round((n[1] * 0.5 + 0.5) * 255);
+      nrm[i * 4 + 2] = Math.round(clamp(R[i], 0, 1) * 255);
+      nrm[i * 4 + 3] = Math.round(clamp(C[i], 0, 1) * 255);
+    }
+  }
+  _suitArtCache.set(key, { alb, nrm });
+  return kind === 'alb' ? alb : nrm;
+}
+
 // procedural low-sun equirect sky (linear HDR, fp16 RGBA)
 function proceduralSky(cfg, W = 256, Hh = 128) {
   const az0 = (cfg.sunAzDeg * Math.PI) / 180, el0 = (cfg.sunElDeg * Math.PI) / 180;
@@ -495,8 +605,9 @@ export function buildProceduralPilot() {
   }
   const indices = Uint32Array.from(idx);
   const { adjOff, adj } = buildAdjacency(N, indices);
+  const { prtBasis, wrinkleFrame } = synthesizePilotPrtAndWrinkle(rest, indices, N);
   return {
-    vertexCount: N, rest, skinMap, cageMap, psd: psdA, indices, adjOff, adj,
+    vertexCount: N, rest, skinMap, cageMap, psd: psdA, indices, prtBasis, wrinkleFrame, adjOff, adj,
     cageCount: cageNodes.length, cageNodes: Float32Array.from(cageNodes.flat()),
     bindJoints: Float32Array.from(BIND_JOINTS.flat()), anchor: BIND_JOINTS[21].slice(),
   };
@@ -517,6 +628,86 @@ export function buildAdjacency(N, indices) {
   return { adjOff, adj };
 }
 
+function synthesizePilotPrtAndWrinkle(rest, indices, N) {
+  const nrm = new Float32Array(N * 3);
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const a = indices[t], b = indices[t + 1], c = indices[t + 2];
+    if (a >= N || b >= N || c >= N) continue;
+    const ax = rest[a * 4], ay = rest[a * 4 + 1], az = rest[a * 4 + 2];
+    const ux = rest[b * 4] - ax, uy = rest[b * 4 + 1] - ay, uz = rest[b * 4 + 2] - az;
+    const vx = rest[c * 4] - ax, vy = rest[c * 4 + 1] - ay, vz = rest[c * 4 + 2] - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    nrm[a * 3] += nx; nrm[a * 3 + 1] += ny; nrm[a * 3 + 2] += nz;
+    nrm[b * 3] += nx; nrm[b * 3 + 1] += ny; nrm[b * 3 + 2] += nz;
+    nrm[c * 3] += nx; nrm[c * 3 + 1] += ny; nrm[c * 3 + 2] += nz;
+  }
+  const prtBasis = new Float32Array(N * 4);
+  const wrinkleFrame = new Float32Array(N * 4);
+  for (let i = 0; i < N; i++) {
+    const x = rest[i * 4], y = rest[i * 4 + 1], z = rest[i * 4 + 2], part = Math.round(rest[i * 4 + 3]);
+    let nx = nrm[i * 3], ny = nrm[i * 3 + 1], nz = nrm[i * 3 + 2];
+    const nl = Math.hypot(nx, ny, nz);
+    if (nl > 1e-6) { nx /= nl; ny /= nl; nz /= nl; } else { nx = 0; ny = 0; nz = 1; }
+    // Bent normal slightly biased away from torso cavities + smooth anatomical baked AO
+    const ax = Math.abs(x);
+    const armpit = Math.exp(-((ax - 0.18) ** 2 / 0.012 + (y - 0.36) ** 2 / 0.020));
+    const crotch = Math.exp(-(ax ** 2 / 0.012 + (y + 0.14) ** 2 / 0.018));
+    const neckCav = Math.exp(-(ax ** 2 / 0.010 + (y - 0.58) ** 2 / 0.008));
+    let ao = 0.94 - 0.32 * armpit - 0.28 * crotch - 0.22 * neckCav;
+    if (part === 1 || part === 2) ao = clamp(0.84 + 0.12 * smooth(0.16, 0.55, ax) - 0.22 * armpit, 0.52, 0.98);
+    else if (part === 3 || part === 4) ao = clamp(0.92 + 0.06 * Math.max(nz, 0), 0.78, 1.0);
+    else if (part === 6) ao = clamp(0.82 + 0.12 * Math.max(nz, 0), 0.60, 0.96);
+    const bn = V3.norm([nx + Math.sign(x || 1) * 0.12 * armpit, ny, nz + 0.10]);
+    prtBasis[i * 4] = bn[0]; prtBasis[i * 4 + 1] = bn[1]; prtBasis[i * 4 + 2] = bn[2]; prtBasis[i * 4 + 3] = clamp(ao, 0.25, 1.0);
+
+    // Clean garment-space UV + anatomical wrinkle squeeze angle & weight
+    let u = x * 1.4 + 0.5, v = y * 1.4 + 0.5, ang = 0.0, wW = 0.0;
+    if (part === 0) { // SUIT_BODY
+      if (ax > 0.20 && y > 0.14) { // sleeves
+        u = Math.atan2(z, y - 0.42) / (Math.PI * 2) + 0.5;
+        v = (ax - 0.18) / 0.60;
+        ang = 0.35 * Math.sign(x);
+        wW = 0.42 + 0.36 * Math.exp(-((ax - 0.46) ** 2) / 0.015);
+      } else if (y < -0.14) { // legs
+        u = Math.atan2(z, ax - 0.18) / (Math.PI * 2) + 0.5;
+        v = (-y - 0.12) / 0.85;
+        ang = 1.45;
+        wW = 0.36 + 0.40 * Math.exp(-((y + 0.50) ** 2) / 0.018);
+      } else { // torso
+        u = Math.atan2(x, z + 0.01) / (Math.PI * 2) + 0.5;
+        v = (y + 0.18) / 0.80;
+        ang = 1.25 + 0.3 * Math.sin(x * 8.0);
+        wW = 0.34 + 0.32 * Math.exp(-((y - 0.04) ** 2) / 0.025);
+      }
+    } else if (part === 1) { // ARM_WING
+      u = (ax - 0.15) / 0.62;
+      v = (0.52 - y) / 0.65;
+      ang = 0.45 * Math.sign(x);
+      wW = 0.28 + 0.42 * smooth(0.45, 0.95, v);
+    } else if (part === 2) { // LEG_WING
+      u = x / 0.60 + 0.5;
+      v = (-0.10 - y) / 0.88;
+      ang = 1.55;
+      wW = 0.26 + 0.38 * smooth(0.50, 0.95, v);
+    } else if (part === 3 || part === 4) { // HELMET
+      u = Math.atan2(x, y - 0.76) / (Math.PI * 2) + 0.5;
+      v = (z + 0.06) / 0.28;
+      wW = 0.0;
+    } else if (part === 5) { // GLOVES_BOOTS
+      u = x * 4.0 + 0.5; v = y * 4.0 + 0.5; wW = 0.0;
+    } else if (part === 6) { // HARNESS_PACK
+      u = (x + 0.18) / 0.36; v = (y + 0.02) / 0.46; wW = 0.0;
+    } else { // CANOPY_SAIL
+      u = (x + 3.6) / 7.2; v = (1.3 - y) / 2.6; ang = 0.0; wW = 0.30;
+    }
+    wrinkleFrame[i * 4] = u;
+    wrinkleFrame[i * 4 + 1] = v;
+    wrinkleFrame[i * 4 + 2] = ang;
+    wrinkleFrame[i * 4 + 3] = wW;
+  }
+  return { prtBasis, wrinkleFrame };
+}
+
 function normalizePilot(src) {
   if (!src || !src.rest || !src.indices) return null;
   const rest = Float32Array.from(src.rest);
@@ -527,8 +718,17 @@ function normalizePilot(src) {
   const cageMap = src.cageMap && src.cageMap.length >= N * 8 ? Float32Array.from(src.cageMap) : new Float32Array(N * 8);
   const psd = src.psd && src.psd.length >= KP * N * 4 ? Float32Array.from(src.psd) : new Float32Array(KP * N * 4);
   const adjacency = src.adjOff && src.adj ? { adjOff: Uint32Array.from(src.adjOff), adj: Uint32Array.from(src.adj) } : buildAdjacency(N, indices);
+  const rawPrt = src.prtBasis ?? src.sections?.prtBasis ?? null;
+  const rawWrinkle = src.wrinkleFrame ?? src.sections?.wrinkleFrame ?? null;
+  let prtBasis = rawPrt && rawPrt.length >= N * 4 ? Float32Array.from(rawPrt.subarray ? rawPrt.subarray(0, N * 4) : rawPrt.slice(0, N * 4)) : null;
+  let wrinkleFrame = rawWrinkle && rawWrinkle.length >= N * 4 ? Float32Array.from(rawWrinkle.subarray ? rawWrinkle.subarray(0, N * 4) : rawWrinkle.slice(0, N * 4)) : null;
+  if (!prtBasis || !wrinkleFrame) {
+    const synth = synthesizePilotPrtAndWrinkle(rest, indices, N);
+    if (!prtBasis) prtBasis = synth.prtBasis;
+    if (!wrinkleFrame) wrinkleFrame = synth.wrinkleFrame;
+  }
   return {
-    vertexCount: N, rest, skinMap, cageMap, psd, indices, ...adjacency,
+    vertexCount: N, rest, skinMap, cageMap, psd, indices, prtBasis, wrinkleFrame, ...adjacency,
     cageCount: src.cageCount | 0, cageNodes: src.cageNodes ? Float32Array.from(src.cageNodes) : new Float32Array(0),
     bindJoints: src.bindJoints ? Float32Array.from(src.bindJoints) : Float32Array.from(BIND_JOINTS.flat()),
     anchor: src.anchor ? Array.from(src.anchor) : BIND_JOINTS[21].slice(),
@@ -1148,32 +1348,93 @@ export class WingRenderer {
     return { tex, owned: true };
   }
 
+  _uploadSuitArtTexArray(src, format, kind, label) {
+    const d = this.device;
+    if (src && typeof src.createView === 'function') return { tex: src, owned: false };
+    const isImg = (o) => o && o.width && o.height && !o.data;
+    const defaultLayers = 5;
+    let items = [];
+    let w = 128, h = 128, layers = defaultLayers;
+    if (Array.isArray(src) && src.length) {
+      items = src;
+      layers = Math.max(defaultLayers, src.length);
+      w = src[0].width || 128;
+      h = src[0].height || 128;
+    } else if (src && src.data && src.width && src.height) {
+      w = src.width; h = src.height;
+      layers = Math.max(defaultLayers, src.layers || defaultLayers);
+      const per = w * h * 4;
+      const providedLayers = Math.min(layers, Math.floor(src.data.byteLength / per));
+      for (let l = 0; l < providedLayers; l++) items.push({ width: w, height: h, data: src.data.subarray(l * per, (l + 1) * per) });
+    } else if (isImg(src)) {
+      items = [src]; layers = defaultLayers; w = src.width; h = src.height;
+    }
+    const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    const T = GPUTextureUsage;
+    const tex = d.createTexture({ label, size: [w, h, layers], format, mipLevelCount: levels, usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
+    for (let l = 0; l < layers; l++) {
+      const s = items[l];
+      if (s && isImg(s)) {
+        d.queue.copyExternalImageToTexture({ source: s }, { texture: tex, origin: [0, 0, l] }, [Math.min(w, s.width), Math.min(h, s.height)]);
+      } else if (s && s.data) {
+        d.queue.writeTexture({ texture: tex, origin: [0, 0, l] }, s.data, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h, 1]);
+      } else {
+        const procSize = w === h ? Math.min(w, 256) : 128;
+        const data = proceduralSuitArtLayer(kind, l % 5, procSize);
+        if (procSize === w && procSize === h) {
+          d.queue.writeTexture({ texture: tex, origin: [0, 0, l] }, data, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h, 1]);
+        } else {
+          const scaled = new Uint8Array(w * h * 4);
+          for (let py = 0; py < h; py++) {
+            const sy = Math.floor((py * procSize) / h);
+            for (let px = 0; px < w; px++) {
+              const sx = Math.floor((px * procSize) / w);
+              const so = (sy * procSize + sx) * 4, doff = (py * w + px) * 4;
+              scaled[doff] = data[so]; scaled[doff + 1] = data[so + 1]; scaled[doff + 2] = data[so + 2]; scaled[doff + 3] = data[so + 3];
+            }
+          }
+          d.queue.writeTexture({ texture: tex, origin: [0, 0, l] }, scaled, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h, 1]);
+        }
+      }
+    }
+    this._genMips(tex, format, layers, levels);
+    return { tex, owned: true };
+  }
+
   _setV2Textures(v2 = {}, fallback = {}, createMissing = false) {
     v2 = v2 || {};
     const tx = v2.textures || v2;
     const fb = fallback || {};
     const specs = [
-      ['envPrefiltered', tx.envTex ?? tx.envPrefilteredTex ?? tx.envPrefilteredT ?? fb.envTex ?? fb.envPrefilteredTex, '2d', 'rgba8unorm', 1, [0, 0, 0, 0]],
+      ['envPrefiltered', tx.envTex ?? tx.envPrefilteredTex ?? tx.envPrefilteredT ?? v2.envTex ?? fb.envTex ?? fb.envPrefilteredTex, '2d', 'rgba8unorm', 1, [0, 0, 0, 0]],
       ['cliffAlb', tx.cliffAlb ?? tx.cliffAlbArr ?? fb.cliffAlb ?? fb.cliffAlbArr, 'arr', 'rgba8unorm-srgb', 5, [118, 115, 110, 255]],
       ['cliffNrm', tx.cliffNrm ?? tx.cliffNrmArr ?? fb.cliffNrm ?? fb.cliffNrmArr, 'arr', 'rgba8unorm', 5, [128, 128, 255, 255]],
       ['propAlb', tx.propAlb ?? tx.propAlbArr ?? fb.propAlb ?? fb.propAlbArr, 'arr', 'rgba8unorm-srgb', 6, [112, 108, 102, 255]],
       ['propNrm', tx.propNrm ?? tx.propNrmArr ?? fb.propNrm ?? fb.propNrmArr, 'arr', 'rgba8unorm', 6, [128, 128, 255, 255]],
       ['foliageAlb', tx.foliageAlb ?? tx.foliageAlbArr ?? fb.foliageAlb ?? fb.foliageAlbArr, 'arr', 'rgba8unorm-srgb', 5, [52, 74, 44, 255]],
       ['foliageNrm', tx.foliageNrm ?? tx.foliageNrmArr ?? fb.foliageNrm ?? fb.foliageNrmArr, 'arr', 'rgba8unorm', 5, [128, 128, 255, 255]],
+      ['suitArtAlb', tx.suitArtAlbBitmaps ?? v2.suitArtAlbBitmaps ?? tx.suitArtAlb ?? tx.suitArtAlbArr ?? fb.suitArtAlbBitmaps ?? fb.suitArtAlb ?? fb.suitArtAlbArr, 'suitAlb', 'rgba8unorm-srgb', 5, null],
+      ['suitArtNrm', tx.suitArtNrmBitmaps ?? v2.suitArtNrmBitmaps ?? tx.suitArtNrm ?? tx.suitArtNrmArr ?? fb.suitArtNrmBitmaps ?? fb.suitArtNrm ?? fb.suitArtNrmArr, 'suitNrm', 'rgba8unorm', 5, null],
     ];
-    let dirty = false;
+    let dirtyWorld = false;
+    let dirtyPilot = false;
     for (const [key, src, kind, fmt, layers, defRGBA] of specs) {
       if (src == null && (!createMissing || this.v2.tex[key])) continue;
       if (src != null && this.v2.tex[key]?.src === src) continue;
       const prev = this.v2.tex[key];
       if (prev?.owned) prev.tex?.destroy?.();
-      const up = kind === '2d'
-        ? this._uploadV2Tex2D(src, fmt, `v2-${key}`, defRGBA)
-        : this._uploadV2TexArray(src, fmt, layers, `v2-${key}`, defRGBA);
+      let up;
+      if (kind === '2d') up = this._uploadV2Tex2D(src, fmt, `v2-${key}`, defRGBA);
+      else if (kind === 'suitAlb') up = this._uploadSuitArtTexArray(src, fmt, 'alb', `v3-${key}`);
+      else if (kind === 'suitNrm') up = this._uploadSuitArtTexArray(src, fmt, 'nrm', `v3-${key}`);
+      else up = this._uploadV2TexArray(src, fmt, layers, `v2-${key}`, defRGBA);
       this.v2.tex[key] = { ...up, src };
-      dirty = true;
+      if (key === 'envPrefiltered') { dirtyWorld = true; dirtyPilot = true; }
+      else if (key === 'suitArtAlb' || key === 'suitArtNrm') dirtyPilot = true;
+      else dirtyWorld = true;
     }
-    if (dirty && this.g1WorldLayout) this._createWorldV2BindGroup();
+    if (dirtyWorld && this.g1WorldLayout) this._createWorldV2BindGroup();
+    if (dirtyPilot && this.g2PilotLayout) this._createPilotV3BindGroup();
   }
 
   _setSky(sky, assets = {}) {
@@ -1232,6 +1493,14 @@ export class WingRenderer {
         { binding: B.foliageNrmArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
       ],
     });
+    const B2 = G2_PILOT_V3_BINDINGS;
+    this.g2PilotLayout = d.createBindGroupLayout({
+      label: 'G2PilotV3', entries: [
+        { binding: B2.envPrefilteredTex, visibility: S.VERTEX | S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: B2.suitArtAlbArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: B2.suitArtNrmArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+      ],
+    });
     const ro = { type: 'read-only-storage' }, rw = { type: 'storage' };
     this.skinLayoutA = d.createBindGroupLayout({
       label: 'skinA', entries: [
@@ -1281,6 +1550,7 @@ export class WingRenderer {
     // shadow passes must not sample the depth targets they render into
     this.g0Shadow = g0([v.shDummy, v.shDummy, v.shDummy]);
     if (this.g1WorldLayout) this._createWorldV2BindGroup();
+    if (this.g2PilotLayout) this._createPilotV3BindGroup();
   }
 
   _createWorldV2BindGroup() {
@@ -1300,10 +1570,23 @@ export class WingRenderer {
     });
   }
 
+  _createPilotV3BindGroup() {
+    const d = this.device, B2 = G2_PILOT_V3_BINDINGS, T = this.v2.tex;
+    this.g2PilotBG = d.createBindGroup({
+      label: 'g2PilotV3',
+      layout: this.g2PilotLayout,
+      entries: [
+        { binding: B2.envPrefilteredTex, resource: T.envPrefiltered.tex.createView() },
+        { binding: B2.suitArtAlbArr, resource: T.suitArtAlb.tex.createView({ dimension: '2d-array' }) },
+        { binding: B2.suitArtNrmArr, resource: T.suitArtNrm.tex.createView({ dimension: '2d-array' }) },
+      ],
+    });
+  }
+
   _createPipelines() {
     const d = this.device, M = this.modules;
     const pl = (layouts) => d.createPipelineLayout({ bindGroupLayouts: layouts });
-    const worldPl = pl([this.g0Layout, this.g1WorldLayout]), pilotPl = pl([this.g0Layout, this.pdLayout]);
+    const worldPl = pl([this.g0Layout, this.g1WorldLayout]), pilotPl = pl([this.g0Layout, this.pdLayout, this.g2PilotLayout]);
     this.pipes = {};
     this.pipes.csSkin = d.createComputePipeline({ label: 'csSkin', layout: pl([this.skinLayoutA]), compute: { module: M.skin, entryPoint: 'csSkin' } });
     this.pipes.csNorm = d.createComputePipeline({ label: 'csNorm', layout: pl([this.skinLayoutB]), compute: { module: M.skin, entryPoint: 'csNorm' } });
@@ -1337,7 +1620,7 @@ export class WingRenderer {
         { shaderLocation: 2, offset: 24, format: 'float32x4' },
       ],
     }];
-    const pilotVB = [0, 1, 2, 3].map((loc) => ({ arrayStride: 16, attributes: [{ shaderLocation: loc, offset: 0, format: 'float32x4' }] }));
+    const pilotVB = [0, 1, 2, 3, 4, 5].map((loc) => ({ arrayStride: 16, attributes: [{ shaderLocation: loc, offset: 0, format: 'float32x4' }] }));
     const sceneTargets = [{ format: HDR_FORMAT }, { format: VEL_FORMAT }];
     const noColorTargets = [{ format: HDR_FORMAT, writeMask: 0 }, { format: VEL_FORMAT, writeMask: 0 }];
     const depthScene = { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' };
@@ -1396,6 +1679,8 @@ export class WingRenderer {
     this.pilotMesh = mesh;
     const U = GPUBufferUsage;
     this.pilotRest = bufferWithData(d, mesh.rest, U.VERTEX | U.STORAGE, 'pilot.rest');
+    this.pilotPrtBasis = bufferWithData(d, mesh.prtBasis, U.VERTEX, 'pilot.prtBasis');
+    this.pilotWrinkleFrame = bufferWithData(d, mesh.wrinkleFrame, U.VERTEX, 'pilot.wrinkleFrame');
     this.pilotSkinMap = bufferWithData(d, mesh.skinMap, U.STORAGE, 'pilot.skinMap');
     this.pilotCageMap = bufferWithData(d, mesh.cageMap, U.STORAGE, 'pilot.cageMap');
     this.pilotPsd = bufferWithData(d, mesh.psd, U.STORAGE, 'pilot.psd');
@@ -1862,13 +2147,13 @@ export class WingRenderer {
     // sun + cascades
     const L = V3.norm(this.track.sunDir);
     const pp = s.pilot.pos;
-    this.nearVP = lightOrtho(V3.add(pp, V3.scale(fwd, 30)), L, 45, 45, 650, SH_NEAR, SH_NEAR);
+    this.nearVP = lightOrtho(V3.add(pp, V3.scale(fwd, 26)), L, 55, 55, 650, SH_NEAR, SH_NEAR);
     this._renderWide = this._wideDirty || !this._wideVP || this.frameIndex % 2 === 0;
-    if (this._renderWide) this._wideVP = lightOrtho(V3.add(pp, V3.scale(fwd, 360)), L, 475, 475, 2600, SH_WIDE, SH_WIDE);
+    if (this._renderWide) this._wideVP = lightOrtho(V3.add(pp, V3.scale(fwd, 300)), L, 620, 620, 2600, SH_WIDE, SH_WIDE);
     const canopyBig = s.pilot.canopy > 0.001;
-    const pHalf = canopyBig ? 8 : 4;
+    const pHalf = canopyBig ? 8 : 3.8;
     const pCenter = canopyBig ? xformPoint(s.pilot.mat, [0, 0, 3.2]) : pp;
-    this.pilotVP = lightOrtho(pCenter, L, pHalf, pHalf / 2, 300, SH_PILOT_W, SH_PILOT_H);
+    this.pilotVP = lightOrtho(pCenter, L, pHalf, pHalf / 2, 160, SH_PILOT_W, SH_PILOT_H);
     f.set(this.nearVP, O.sunNearVP);
     f.set(this._wideVP, O.sunWideVP);
     f.set(this.pilotVP, O.sunPilotVP);
@@ -1902,7 +2187,7 @@ export class WingRenderer {
     f.set([cd.zBase, cd.zTop, cd.density, num(fx?.lensWetness, s.lensWetness)], O.weather);
     f.set([s.pilot.airspeed, s.pilot.aoa, s.pilot.gLoad, s.pilot.inflation], O.flight);
     f.set([s.debugMode, 0, s.pilot.canopy, s.wallProx], O.whoDebug);
-    f.set([0.02, 0.25, 0, 0.35], O.shadowP);
+    f.set([0.018, 0.22, 0, 0.35], O.shadowP);
 
     // dual-height 6-dir probes (trilinear grid samples at z -/+ 2.5 m)
     const probeBlock = (p, off) => {
@@ -2016,10 +2301,13 @@ export class WingRenderer {
   // ------------------------------------------------------------ draw helpers
   _drawPilot(pass, inst) {
     pass.setBindGroup(1, inst.pdBG);
+    pass.setBindGroup(2, this.g2PilotBG);
     pass.setVertexBuffer(0, inst.pos);
     pass.setVertexBuffer(1, inst.nrm);
     pass.setVertexBuffer(2, inst.prt);
     pass.setVertexBuffer(3, this.pilotRest);
+    pass.setVertexBuffer(4, this.pilotPrtBasis);
+    pass.setVertexBuffer(5, this.pilotWrinkleFrame);
     pass.setIndexBuffer(this.pilotIB, 'uint32');
     pass.drawIndexed(this.pilotIndexCount);
   }
@@ -2038,7 +2326,7 @@ export class WingRenderer {
     for (let i = 0; i < groups.length; i++) {
       const g = groups[i];
       if (shadow && !g.castShadow) continue;
-      const back = shadow ? Math.min(g.backDist, shadowDist) : g.backDist;
+      const back = shadow ? Math.min(Math.max(g.backDist, shadowDist * 0.55), shadowDist) : g.backDist;
       const far = shadow ? Math.min(g.cullDist, shadowDist) : g.cullDist;
       const hasLod1 = !!g.proto.lod1;
       const n = g.bins.slices(see, camS, back, far, forceLod1 ? 0 : g.lodDist, hasLod1, slices);
@@ -2106,13 +2394,13 @@ export class WingRenderer {
       this._drawWorld(pass, nearSee);
       if (hasV2) {
         pass.setPipeline(this.pipes.instNear);
-        this._drawV2Category(pass, v2Cat.cliff, nearSee, pilotS, { shadow: true, shadowDist: 120 });
-        this._drawV2Category(pass, v2Cat.rock, nearSee, pilotS, { shadow: true, shadowDist: 110 });
-        this._drawV2Category(pass, v2Cat.misc, nearSee, pilotS, { shadow: true, shadowDist: 110 });
-        this._drawV2Category(pass, v2Cat.bark, nearSee, pilotS, { shadow: true, shadowDist: 110 });
+        this._drawV2Category(pass, v2Cat.cliff, nearSee, pilotS, { shadow: true, shadowDist: 260 });
+        this._drawV2Category(pass, v2Cat.rock, nearSee, pilotS, { shadow: true, shadowDist: 180 });
+        this._drawV2Category(pass, v2Cat.misc, nearSee, pilotS, { shadow: true, shadowDist: 180 });
+        this._drawV2Category(pass, v2Cat.bark, nearSee, pilotS, { shadow: true, shadowDist: 180 });
         if (v2Cat.tree.length) {
           pass.setPipeline(this.pipes.treeShadowNear);
-          this._drawV2Category(pass, v2Cat.tree, nearSee, pilotS, { shadow: true, shadowDist: 110 });
+          this._drawV2Category(pass, v2Cat.tree, nearSee, pilotS, { shadow: true, shadowDist: 180 });
         }
       }
       pass.end();
@@ -2128,13 +2416,13 @@ export class WingRenderer {
         this._drawWorld(pass, wideSee);
         if (hasV2) {
           pass.setPipeline(this.pipes.instWide);
-          this._drawV2Category(pass, v2Cat.cliff, wideSee, pilotS, { shadow: true, shadowDist: 920, forceLod1: true });
-          this._drawV2Category(pass, v2Cat.rock, wideSee, pilotS, { shadow: true, shadowDist: 600, forceLod1: true });
-          this._drawV2Category(pass, v2Cat.misc, wideSee, pilotS, { shadow: true, shadowDist: 650, forceLod1: true });
-          this._drawV2Category(pass, v2Cat.bark, wideSee, pilotS, { shadow: true, shadowDist: 550, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.cliff, wideSee, pilotS, { shadow: true, shadowDist: 1100, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.rock, wideSee, pilotS, { shadow: true, shadowDist: 750, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.misc, wideSee, pilotS, { shadow: true, shadowDist: 750, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.bark, wideSee, pilotS, { shadow: true, shadowDist: 700, forceLod1: true });
           if (v2Cat.tree.length) {
             pass.setPipeline(this.pipes.treeShadowWide);
-            this._drawV2Category(pass, v2Cat.tree, wideSee, pilotS, { shadow: true, shadowDist: 550, forceLod1: true });
+            this._drawV2Category(pass, v2Cat.tree, wideSee, pilotS, { shadow: true, shadowDist: 700, forceLod1: true });
           }
         }
         pass.end();
@@ -2257,7 +2545,7 @@ export class WingRenderer {
   destroy() {
     this.ready = false;
     const all = [this.frameBuffer, this.shPilot, this.shNear, this.shWide, this.shDummy, this.skyTex, this.groundAlb, this.groundNrm, this.blueNoise,
-      this.hdrTex, this.velTex, this.depthTex, this.worldVB, this.worldIB, this.pilotRest, this.pilotSkinMap, this.pilotCageMap, this.pilotPsd,
+      this.hdrTex, this.velTex, this.depthTex, this.worldVB, this.worldIB, this.pilotRest, this.pilotPrtBasis, this.pilotWrinkleFrame, this.pilotSkinMap, this.pilotCageMap, this.pilotPsd,
       this.pilotAdjOff, this.pilotAdj, this.pilotIB, this.blitUniform, this.tsResolve, ...(this._ts.free || [])];
     for (const p of this.pilots || []) all.push(p.pos, p.prt, p.nrm, p.cage, p.skinU, p.pdU);
     if (this.v2) {

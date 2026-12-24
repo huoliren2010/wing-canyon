@@ -1,15 +1,17 @@
 // =============================================================================
-// Wing Canyon — skin.wgsl   [owner: feat/render-shaders]
+// Wing Canyon — skin.wgsl   [owner: feat/v3-world-pilot-shaders]
 // Stand-alone compute module (NOT prefixed with common.wgsl).
 //
 //  csSkin : rest pose (+partId) + KP=4 aerodynamic PSD shapes + 4-node cage
 //           membrane offsets -> dual-quaternion skinning (22 bones, antipodal
-//           fix) -> 240 Hz / 31 Hz trailing-edge ripstop flutter.
+//           fix + orthogonalized dual part) -> 240 Hz / 31 Hz trailing-edge
+//           ripstop flutter.
 //           posOut[i] = (pilot-local position, soil), prtOut[i] = (previous
 //           frame local position, partId) for per-vertex motion vectors.
-//  csNorm : area-weighted smooth normals + fold-valley concavity (.w > 0 =
-//           concave valley) from CSR adjacency (adjOff[i]..adjOff[i+1] holds
-//           (a, b) index PAIRS of the triangles (i, a, b) around vertex i).
+//  csNorm : area-weighted smooth normals + scale-invariant fold-valley
+//           concavity (.w > 0 = concave valley) from CSR adjacency
+//           (adjOff[i]..adjOff[i+1] holds (a, b) index PAIRS of the triangles
+//           (i, a, b) around vertex i).
 //
 // Two pipeline layouts (each <= 8 storage buffers):
 //   csSkin : bindings 0..7       csNorm : bindings 0, 9..12
@@ -53,6 +55,7 @@ fn hash11(x: f32) -> f32 {
 fn boneIdx(f: f32) -> u32 {
   return min(u32(max(f, 0.0) + 0.5), 21u);
 }
+fn wcClamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 
 @compute @workgroup_size(64)
 fn csSkin(@builtin(global_invocation_id) gid: vec3u) {
@@ -98,7 +101,7 @@ fn csSkin(@builtin(global_invocation_id) gid: vec3u) {
     p = a + q;
   }
 
-  // --- dual-quaternion skinning with antipodal hemisphere fix
+  // --- dual-quaternion skinning with antipodal hemisphere fix + dual orthogonalization
   let sw = skinMap[2u * i];
   let sj = skinMap[2u * i + 1u];
   let r0 = U.dq[2u * boneIdx(sj.x)];
@@ -119,8 +122,10 @@ fn csSkin(@builtin(global_invocation_id) gid: vec3u) {
     bR = vec4f(0.0, 0.0, 0.0, 1.0);
     bD = vec4f(0.0);
   } else {
-    bR /= ln;
-    bD /= ln;
+    let inv = 1.0 / ln;
+    bR *= inv;
+    bD *= inv;
+    bD -= bR * dot(bR, bD);
   }
   let tr = 2.0 * (bR.w * bD.xyz - bD.w * bR.xyz + cross(bR.xyz, bD.xyz));
   var sp = qrot(bR, p) + tr;
@@ -151,8 +156,6 @@ fn csSkin(@builtin(global_invocation_id) gid: vec3u) {
   posOut[i] = vec4f(sp, soil);
 }
 
-fn wcClamp01(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
-
 @compute @workgroup_size(64)
 fn csNorm(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
@@ -162,22 +165,20 @@ fn csNorm(@builtin(global_invocation_id) gid: vec3u) {
   let a0 = adjOff[i];
   let a1 = adjOff[i + 1u];
   var nn = vec3f(0.0);
+  var cs = vec3f(0.0);
+  var es = 0.0;
+  var cnt = 0.0;
   for (var k = a0; k + 1u < a1; k += 2u) {
     let pa = posIn[adj[k]].xyz - pi;
     let pb = posIn[adj[k + 1u]].xyz - pi;
     nn += cross(pa, pb);            // |cross| = 2 x triangle area -> area weighting
+    cs += pa + pb;
+    es += dot(pa, pa) + dot(pb, pb);
+    cnt += 2.0;
   }
   let nl = length(nn);
   let N = select(vec3f(0.0, 0.0, 1.0), nn / max(nl, 1e-20), nl > 1e-14);
-  var curv = 0.0;
-  var cnt = 0.0;
-  for (var k = a0; k < a1; k++) {
-    let e = posIn[adj[k]].xyz - pi;
-    let el = length(e);
-    if (el > 1e-6) {
-      curv += dot(N, e) / el;
-      cnt += 1.0;
-    }
-  }
-  nrmOut[i] = vec4f(N, clamp(curv / max(cnt, 1.0) * 2.0, -1.0, 1.0));
+  // Scale-invariant concavity: positive in concave fold valleys, negative on convex ridges
+  let curv = dot(cs, N) / max(sqrt(es * max(cnt, 1.0)), 1e-7);
+  nrmOut[i] = vec4f(N, clamp(curv, -1.0, 1.0));
 }
