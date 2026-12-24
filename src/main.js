@@ -699,6 +699,11 @@ async function boot() {
 
   const skipOpenCam = params.get('noopen') === '1';
   if (skipOpenCam) cinema.openEndS = -999;
+  if (params.get('hud') === 'clean') hud.setCleanCinema(true);
+  else if (params.get('hud') === 'idle') {
+    hud._cinemaIdle = true;
+    hud.root.classList.add('wc-cinema-idle');
+  }
 
   function fastForwardToS(sGoal) {
     if (!Number.isFinite(sGoal)) return;
@@ -862,6 +867,9 @@ async function boot() {
       saveSettings();
       syncHudSettings();
       hud.toast(showGhost ? 'Ghost visible' : 'Ghost hidden', 'G to toggle', 900);
+    } else if (e.code === 'KeyU') {
+      const clean = hud.setCleanCinema(!hud.cleanCinema);
+      hud.toast(clean ? '🎬 纯净电影画面已开启' : '仪表界面已恢复', '按 U 随时切换', 1400);
     }
   });
   window.addEventListener('resize', () => resizeCanvas(canvas, arCanvas));
@@ -983,6 +991,7 @@ async function boot() {
       lighting: LIGHTING_PRESETS[settings.lightingPreset] || LIGHTING_PRESETS.day,
       shutterScale: shutter, lensWetness: fxPack.lensWetness ?? 0,
       drs: debugMode === 4 ? 0.5 : (offscreenMode ? 1 : drs),
+      gates: director ? null : challenges.packGpuGates(view, cam.pos, view.t),
     };
     try {
       const keepPost = renderer.post;

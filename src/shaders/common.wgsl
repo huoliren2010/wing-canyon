@@ -207,36 +207,51 @@ fn wcDayMix() -> f32 {
 fn wcGiLift() -> f32 {
   return select(1.12, clamp(F.reserved[2].y, 0.3, 2.5), F.reserved[2].w > 0.5);
 }
-// Physical Nordic clear-sky Rayleigh scatter + warm low-sun Mie horizon glow
+// v4 Physical Nordic clear-sky deep cobalt Rayleigh scatter + horizon-confined warm Mie glow
 fn wcSkyBoost(d: vec3f, band: f32) -> vec3f {
   let dm = wcDayMix();
   if (dm <= 0.001) { return vec3f(0.0); }
   let dn = normalize(d + vec3f(0.0, 0.0, 1e-6));
   let sunD = normalize(F.sunDir.xyz + vec3f(0.0, 0.0, 1e-6));
   if (band < 0.5) {
-    // Diffuse hemisphere irradiance (band 0): luminous cobalt-sky zenith + warm sunlit-granite bounce
-    let upW = wcSat(0.54 + 0.46 * dn.z);
-    let sunW = pow(wcSat(dot(dn, sunD)), 2.0);
-    return (vec3f(0.42, 0.62, 0.96) * upW + vec3f(0.54, 0.43, 0.30) * (0.85 - 0.45 * upW + 0.55 * sunW)) * dm;
+    // Diffuse hemisphere irradiance (band 0): crisp cobalt zenith + warm sunlit-granite upward bounce
+    let upW = wcSat(0.52 + 0.48 * dn.z);
+    let sunW = pow(wcSat(dot(dn, sunD)), 2.5);
+    return (vec3f(0.36, 0.58, 0.98) * upW + vec3f(0.54, 0.41, 0.27) * (0.82 - 0.46 * upW + 0.52 * sunW)) * dm;
   }
   let el = clamp(dn.z, -0.10, 1.0);
   let mu = wcSat(dot(dn, sunD));
-  let zenith = vec3f(0.15, 0.38, 0.94);
-  let horizon = vec3f(0.48, 0.62, 0.82);
-  let mie = vec3f(1.08, 0.76, 0.45) * (0.34 * pow(mu, 5.0) + 0.24 * pow(mu, 18.0));
-  let ray = mix(horizon, zenith, pow(wcSat(el), 0.46)) + mie;
-  let roughAtten = mix(1.0, 0.68, clamp((band - 1.0) * 0.25, 0.0, 1.0));
+  // Rich photographic Nordic cobalt zenith & cerulean mid-sky (calibrated below toneMap peak bleach!)
+  let zenith = vec3f(0.042, 0.195, 0.74);
+  let horizon = vec3f(0.24, 0.43, 0.70);
+  let horizonGate = exp(-max(dn.z, 0.0) * 7.2);
+  let mie = vec3f(1.02, 0.66, 0.35) * (0.22 * pow(mu, 14.0) * horizonGate + 0.36 * pow(mu, 34.0));
+  let ray = mix(horizon, zenith, pow(wcSat(el), 0.40)) + mie;
+  let roughAtten = mix(1.0, 0.66, clamp((band - 1.0) * 0.25, 0.0, 1.0));
   return ray * roughAtten * dm * smoothstep(-0.16, 0.05, dn.z);
 }
 fn wcSkyDecode(c: vec4f) -> vec3f {
   let r = F.reserved[0].w;
-  if (r > 0.0) { return c.rgb * c.a * r; }
-  return c.rgb;
+  let raw = select(c.rgb, c.rgb * c.a * r, r > 0.0);
+  let l = wcLuma(raw);
+  // Neutralize over-saturated RGBM baked sunset pillar (l > 2.2, B=1.5 vs R=16) in sky_fjord.png
+  // so BOTH sky() and envR() ocean reflections produce seamless golden-white solar glow with zero orange arch!
+  return mix(raw, min(l, 7.5) * vec3f(1.08, 0.98, 0.86), smoothstep(2.2, 5.2, l) * 0.88);
 }
 fn sky(d: vec3f) -> vec3f {
-  let raw = wcSkyDecode(textureSampleLevel(skyT, sW, wcEquirect(d), 0.0));
-  let cloudMod = clamp(0.76 + 0.45 * wcLuma(raw), 0.74, 1.30);
-  return raw * (1.0 + 0.14 * wcDayMix()) + wcSkyBoost(d, 1.0) * cloudMod;
+  let dn = normalize(d + vec3f(0.0, 0.0, 1e-6));
+  let sunD = normalize(F.sunDir.xyz + vec3f(0.0, 0.0, 1e-6));
+  let mu = wcSat(dot(dn, sunD));
+  let raw = wcSkyDecode(textureSampleLevel(skyT, sW, wcEquirect(dn), 0.0));
+  let rawL = wcLuma(raw);
+  let dm = wcSat(wcDayMix());
+  // Wide 70-degree atmospheric gradient from warm solar aureole into deep Nordic cobalt sky (zero sharp cone edge!)
+  let outsideCorona = 1.0 - smoothstep(0.22, 0.94, mu);
+  let upperCobalt = smoothstep(0.07, 0.34, dn.z) * (0.38 + 0.62 * outsideCorona) * clamp(dm * 1.28, 0.0, 0.86);
+  let coolCloud = min(rawL, 2.1) * vec3f(0.18, 0.33, 0.60);
+  let skyBase = mix(raw, coolCloud, upperCobalt);
+  let cloudDetail = clamp(0.82 + 0.24 * min(rawL, 2.0), 0.78, 1.18);
+  return skyBase + wcSkyBoost(dn, 1.0) * cloudDetail;
 }
 fn envR(d: vec3f, rough: f32) -> vec3f {
   let mips = max(f32(textureNumLevels(skyT)) - 1.0, 0.0);

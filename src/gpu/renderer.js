@@ -46,6 +46,9 @@ const SKIN_U_FLOATS = 20 + N_BONES * 8; // 196
 const BIRD_COUNT = 18;
 const BIRD_VERTS = 39;
 const WF_VERTS = 8 * 40 * 6;
+const GATE_VERTS = 48 * 8 * 6;
+const GATE_STRIDE_FLOATS = 16;
+const GATE_MAX_INST = 48;
 const TS_MAX = 8;
 
 // ------------------------------------------------------------------ math
@@ -1207,6 +1210,14 @@ export class WingRenderer {
     this.views = { shPilot: this.shPilot.createView(), shNear: this.shNear.createView(), shWide: this.shWide.createView(), shDummy: this.shDummy.createView() };
     this._mipPipes = new Map();
     this.blitUniform = d.createBuffer({ label: 'blitE', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.gateVB = d.createBuffer({
+      label: 'v4.gateVB',
+      size: GATE_MAX_INST * GATE_STRIDE_FLOATS * 4,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    this._gateOpaqueCount = 0;
+    this._gateTransFirst = 0;
+    this._gateTransCount = 0;
   }
 
   _genMips(tex, format, layers, levels) {
@@ -1660,6 +1671,22 @@ export class WingRenderer {
     });
     this.pipes.wire = rp('wire', worldPl, M.world, 'vsWire', 'fsWire', {
       buffers: wireVB,
+      targets: [{ format: HDR_FORMAT, blend: premul }, { format: VEL_FORMAT, writeMask: 0 }],
+      depth: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    });
+    const gateVBLayout = [{
+      arrayStride: GATE_STRIDE_FLOATS * 4,
+      stepMode: 'instance',
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x4' },
+        { shaderLocation: 1, offset: 16, format: 'float32x4' },
+        { shaderLocation: 2, offset: 32, format: 'float32x4' },
+        { shaderLocation: 3, offset: 48, format: 'float32x4' },
+      ],
+    }];
+    this.pipes.gateOpaque = rp('gateOpaque', worldPl, M.world, 'vsGate', 'fsGate', { buffers: gateVBLayout });
+    this.pipes.gateTrans = rp('gateTrans', worldPl, M.world, 'vsGate', 'fsGate', {
+      buffers: gateVBLayout,
       targets: [{ format: HDR_FORMAT, blend: premul }, { format: VEL_FORMAT, writeMask: 0 }],
       depth: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
     });
@@ -2119,6 +2146,7 @@ export class WingRenderer {
       exposure: sim.exposure, exposureGain: sim.exposureGain, lighting: sim.lighting || null,
       sunVisible: clamp(num(sim.sunVisible, 1), 0, 1), rush: sim.rush || null, shutter: num(sim.shutterScale, 0.5),
       toneMapWhite: num(sim.toneMapWhite, 11.2), bloomMix: num(sim.bloomMix, 0.04), lensWetness: num(sim.lensWetness, 0),
+      gates: sim.gates || null,
     };
   }
 
@@ -2187,9 +2215,15 @@ export class WingRenderer {
     f.set([W, H, 1 / W, 1 / H], O.res);
     f.set([s.t, s.dt, s.shutter, this.frameIndex], O.time);
     f.set([s.toneMapWhite, s.bloomMix, jx, jy], O.jitterEx);
-    const spN = clamp((s.pilot.airspeed - 30) / 40, 0, 1);
+    const spN = clamp((s.pilot.airspeed - 28) / 38, 0, 1.15);
+    const proxRush = 1 - smooth(5.0, 24.0, s.wallProx);
     const rush = s.rush || fx?.rush || {};
-    f.set([num(rush.edgeBlurBoost, spN * 0.8), num(rush.innerRad, 0.35), num(rush.outerRad, 0.95), num(rush.globalSpeedBlur, spN * 0.5)], O.rush);
+    f.set([
+      num(rush.edgeBlurBoost, spN * (0.92 + 0.52 * proxRush)),
+      num(rush.innerRad, 0.28 - 0.05 * proxRush),
+      num(rush.outerRad, 0.92),
+      num(rush.globalSpeedBlur, spN * (0.56 + 0.26 * proxRush)),
+    ], O.rush);
     const cd = this.runCfg.cloudDeck || { zBase: 1950, zTop: 2150, density: 0.08 };
     f.set([cd.zBase, cd.zTop, cd.density, num(fx?.lensWetness, s.lensWetness)], O.weather);
     f.set([s.pilot.airspeed, s.pilot.aoa, s.pilot.gLoad, s.pilot.inflation], O.flight);
@@ -2366,6 +2400,18 @@ export class WingRenderer {
     if (rv.visible) this._updateSkin(rv, s.rival, s.t);
     else rv.prevValid = false;
     if (fxData && this.post?.uploadParticles) this.post.uploadParticles(fxData);
+    this._gateOpaqueCount = 0;
+    this._gateTransFirst = 0;
+    this._gateTransCount = 0;
+    if (s.gates && s.gates.data && s.gates.total > 0 && this.gateVB) {
+      const tot = Math.min(s.gates.total | 0, GATE_MAX_INST);
+      const opq = Math.min(s.gates.opaqueCount | 0, tot);
+      const trn = Math.max(0, Math.min(s.gates.transCount | 0, tot - opq));
+      d.queue.writeBuffer(this.gateVB, 0, s.gates.data.subarray(0, tot * GATE_STRIDE_FLOATS));
+      this._gateOpaqueCount = opq;
+      this._gateTransFirst = opq;
+      this._gateTransCount = trn;
+    }
 
     this._ts.names = [];
     const enc = d.createCommandEncoder({ label: 'wc-frame' });
@@ -2496,6 +2542,11 @@ export class WingRenderer {
         }
       }
 
+      if (this._gateOpaqueCount > 0 && this.pipes.gateOpaque) {
+        pass.setPipeline(this.pipes.gateOpaque);
+        pass.setVertexBuffer(0, this.gateVB);
+        pass.draw(GATE_VERTS, this._gateOpaqueCount, 0, 0);
+      }
       pass.setPipeline(this.pipes.bird);
       pass.draw(BIRD_VERTS, BIRD_COUNT);
       pass.setPipeline(this.pipes.sea);
@@ -2520,7 +2571,12 @@ export class WingRenderer {
       pass.setBindGroup(0, this.g0Scene);
       pass.setBindGroup(1, this.g1WorldBG);
       pass.setPipeline(this.pipes.waterfall);
-      pass.draw(WF_VERTS, 2);
+      pass.draw(WF_VERTS, 6);
+      if (this._gateTransCount > 0 && this.pipes.gateTrans) {
+        pass.setPipeline(this.pipes.gateTrans);
+        pass.setVertexBuffer(0, this.gateVB);
+        pass.draw(GATE_VERTS, this._gateTransCount, 0, this._gateTransFirst);
+      }
       if (this.v2.wireVB && this.v2.wireIB && this.v2.wireIndexCount > 0) {
         pass.setPipeline(this.pipes.wire);
         pass.setVertexBuffer(0, this.v2.wireVB);
@@ -2553,7 +2609,7 @@ export class WingRenderer {
 
   destroy() {
     this.ready = false;
-    const all = [this.frameBuffer, this.shPilot, this.shNear, this.shWide, this.shDummy, this.skyTex, this.groundAlb, this.groundNrm, this.blueNoise,
+    const all = [this.frameBuffer, this.gateVB, this.shPilot, this.shNear, this.shWide, this.shDummy, this.skyTex, this.groundAlb, this.groundNrm, this.blueNoise,
       this.hdrTex, this.velTex, this.depthTex, this.worldVB, this.worldIB, this.pilotRest, this.pilotPrtBasis, this.pilotWrinkleFrame, this.pilotSkinMap, this.pilotCageMap, this.pilotPsd,
       this.pilotAdjOff, this.pilotAdj, this.pilotIB, this.blitUniform, this.tsResolve, ...(this._ts.free || [])];
     for (const p of this.pilots || []) all.push(p.pos, p.prt, p.nrm, p.cage, p.skinU, p.pdU);

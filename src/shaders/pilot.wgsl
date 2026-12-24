@@ -364,11 +364,12 @@ fn fsPilot(i: POut) -> FO {
   // High-visibility expedition Squirrel / Red-Bull wingsuit palettes:
   // Player: matte charcoal-slate ripstop + expedition saffron-orange leading cells + crimson accent
   // Rival Soren: obsidian-graphite ripstop + Arctic crimson leading edge + titanium piping
-  let cSlate = select(vec3f(0.048, 0.053, 0.062), vec3f(0.032, 0.036, 0.043), rival);
-  let cGraphite = select(vec3f(0.072, 0.079, 0.091), vec3f(0.050, 0.055, 0.064), rival);
-  let cSaffron = select(vec3f(0.540, 0.125, 0.022), vec3f(0.460, 0.046, 0.026), rival);
-  let cCrimson = select(vec3f(0.360, 0.036, 0.022), vec3f(0.160, 0.310, 0.410), rival);
-  let cPiping = select(vec3f(0.19, 0.20, 0.22), vec3f(0.22, 0.24, 0.27), rival);
+  // v4 High-contrast real ripstop & ballistic Cordura tones (deep charcoal-obsidian vs saturated saffron/crimson)
+  let cSlate = select(vec3f(0.030, 0.034, 0.041), vec3f(0.024, 0.027, 0.033), rival);
+  let cGraphite = select(vec3f(0.050, 0.056, 0.066), vec3f(0.038, 0.043, 0.051), rival);
+  let cSaffron = select(vec3f(0.640, 0.142, 0.019), vec3f(0.520, 0.044, 0.024), rival);
+  let cCrimson = select(vec3f(0.430, 0.034, 0.019), vec3f(0.140, 0.320, 0.440), rival);
+  let cPiping = select(vec3f(0.22, 0.23, 0.25), vec3f(0.24, 0.26, 0.29), rival);
 
   var m: PMat;
   m.alb = cSlate;
@@ -823,12 +824,15 @@ fn fsPilot(i: POut) -> FO {
   let a0 = max(i.prt.w, 0.14);
   let amScalar = mix(a0 * i.oc.x, min(a0, i.oc.x), 0.70) * m.occ * (1.0 - 0.30 * max(hollow, 0.0)) * keyMod;
 
-  // Blend probe directional radiance (wcLit) with PRT bent-normal prefiltered HDRI irradiance
-  let probeE = wcLit(rival, P, bd) * (1.0 + 0.45 * wcDayMix());
+  // v4 Crisp Directional Hemisphere Fill: cool cobalt sky above (+bd.z) vs warm sunlit-granite bounce below (-bd.z),
+  // preserving deep seam & 14-capsule crease AO without chalky blue-grey washout!
+  let probeE = wcLit(rival, P, bd) * (1.0 + 0.30 * wcDayMix());
   let hdriE = wcEnvIrradP(bd);
-  let e0 = mix(probeE, hdriE, 0.48) + vec3f(0.16, 0.21, 0.29) * wcGiLift();
-  let mb = multiBounceAO(wcSat(max(amScalar, 0.28)), max(m.alb, vec3f(0.06)));
-  var amb = e0 * mb * (1.15 + dpGorge * select(0.45, 1.25, isCloth || part == 6u));
+  let upHem = wcSat(0.5 + 0.5 * bd.z);
+  let dirBounce = mix(vec3f(0.15, 0.11, 0.075), vec3f(0.085, 0.145, 0.26), upHem) * wcGiLift() * 0.72;
+  let e0 = mix(probeE, hdriE, 0.44) + dirBounce;
+  let mb = multiBounceAO(wcSat(max(amScalar, 0.11)), max(m.alb, vec3f(0.025)));
+  var amb = e0 * mb * (0.98 + dpGorge * select(0.38, 1.05, isCloth || part == 6u));
 
   // Relief contrast in shade (low-sun line 435)
   let relBoost = clamp(pow(wcLuma(softLight(rival, P, N)) / max(wcLuma(softLight(rival, P, Ng)), 1e-5), select(0.75, mix(1.45, 0.85, sw), isCloth)), 0.42, 1.85);

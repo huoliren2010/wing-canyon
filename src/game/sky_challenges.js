@@ -13,9 +13,9 @@ export const GAME_MODES = Object.freeze([
 ]);
 
 export const LIGHTING_PRESETS = Object.freeze({
-  day: { id: 'day', label: '☀️ 晴朗日光', dayMix: 0.74, giLift: 0.94, gain: 0.96 },
-  golden: { id: 'golden', label: '🌅 暖金夕照', dayMix: 0.36, giLift: 0.80, gain: 0.86 },
-  cinema: { id: 'cinema', label: '🎬 电影高反差', dayMix: 0.08, giLift: 0.58, gain: 0.72 },
+  day: { id: 'day', label: '☀️ 晴朗日光', dayMix: 0.72, giLift: 0.88, gain: 0.96 },
+  golden: { id: 'golden', label: '🌅 暖金夕照', dayMix: 0.34, giLift: 0.76, gain: 0.86 },
+  cinema: { id: 'cinema', label: '🎬 电影高反差', dayMix: 0.08, giLift: 0.56, gain: 0.74 },
 });
 
 const TAU = Math.PI * 2;
@@ -657,7 +657,104 @@ export class SkyChallengeSystem {
   }
 
   // --------------------------------------------------------------------------
-  // True 3D Perspective Overlay Renderer (Canvas 2D over WebGPU canvas)
+  // v4 True 3D WebGPU Depth-Occluded Gate, Thermal Ribbon & Rival Beacon Packer
+  // --------------------------------------------------------------------------
+  packGpuGates(view, camPos, timeSec = 0) {
+    if (!this._gpuBuf) this._gpuBuf = new Float32Array(48 * 16);
+    if (this.mode === 'zen' || !view || !camPos) {
+      return { data: this._gpuBuf, opaqueCount: 0, transCount: 0, total: 0 };
+    }
+    const buf = this._gpuBuf;
+    const pPos = view.pos;
+    const nextRing = this.nextActiveRing(pPos);
+    let opaqueCount = 0;
+    const writeInst = (idx, x, y, z, r, rx, ry, rz, tubeR, ux, uy, uz, kind, cr, cg, cb, st) => {
+      const o = idx * 16;
+      buf[o] = x; buf[o + 1] = y; buf[o + 2] = z; buf[o + 3] = r;
+      buf[o + 4] = rx; buf[o + 5] = ry; buf[o + 6] = rz; buf[o + 7] = tubeR;
+      buf[o + 8] = ux; buf[o + 9] = uy; buf[o + 10] = uz; buf[o + 11] = kind;
+      buf[o + 12] = cr; buf[o + 13] = cg; buf[o + 14] = cb; buf[o + 15] = st;
+    };
+    const kindRGB = {
+      gold: [1.0, 0.72, 0.24],
+      cyan: [0.24, 0.88, 1.0],
+      arch: [1.0, 0.44, 0.14],
+      boost: [0.25, 0.98, 0.56],
+      finale: [1.0, 0.84, 0.30],
+    };
+
+    // 1. Opaque 3D Aerofoil Slalom Gates / Explore Star-Rings (max 34)
+    for (const r of this.rings) {
+      if (opaqueCount >= 34) break;
+      if (r.missed) continue;
+      if (r.passed && (r.burstAge < 0 || r.burstAge > 0.55)) continue;
+      const d = Math.hypot(r.pos[0] - camPos[0], r.pos[1] - camPos[1], r.pos[2] - camPos[2]);
+      if (d > (this.mode === 'explore' ? 3000 : 1850)) continue;
+      const isNext = Boolean(nextRing && r.id === nextRing.id);
+      const burst = r.passed ? clamp(r.burstAge / 0.55, 0, 1) : 0;
+      const rad = r.radius * (r.passed ? (1 + burst * 0.65) : isNext ? (1 + 0.025 * Math.sin(timeSec * 4.2)) : 1);
+      const tubeR = (isNext ? 0.22 : 0.16) * (1 - 0.55 * burst);
+      const rgb = r.passed && r.perfect ? [0.40, 1.0, 0.68] : (kindRGB[r.kind] || kindRGB.gold);
+      writeInst(
+        opaqueCount++,
+        r.pos[0], r.pos[1], r.pos[2], rad,
+        r.right[0], r.right[1], r.right[2], Math.max(0.11, tubeR),
+        r.up[0], r.up[1], r.up[2], isNext ? 1.0 : 0.0,
+        rgb[0], rgb[1], rgb[2], r.index * 0.7,
+      );
+    }
+
+    // 2. Rival Soren 3D Tactical Air-Beacon (kind 3.0, hardware depth-tested!)
+    if ((this.mode === 'race' || this.mode === 'rings') && view.rival && view.rival.visible !== false && opaqueCount < 36) {
+      const rp = view.rival.pos;
+      const dR = Math.hypot(rp[0] - camPos[0], rp[1] - camPos[1], rp[2] - camPos[2]);
+      if (dR < 1100) {
+        writeInst(
+          opaqueCount++,
+          rp[0], rp[1], rp[2] + 2.35, 0.72,
+          1, 0, 0, 0.18,
+          0, 0, 1, 3.0,
+          1.0, 0.34, 0.16, 0.0,
+        );
+      }
+    }
+
+    // 3. Transparent 3D Spiraling Thermal Updraft Air-Current Ribbons (kind 2.0, max 10)
+    let transCount = 0;
+    for (let i = 0; i < this.pillars.length && (opaqueCount + transCount) < 48; i++) {
+      const pil = this.pillars[i];
+      const d = Math.hypot(pil.pos[0] - camPos[0], pil.pos[1] - camPos[1]);
+      if (d > 2600) continue;
+      writeInst(
+        opaqueCount + transCount,
+        pil.pos[0], pil.pos[1], pil.pos[2], pil.radius,
+        1, 0, 0, pil.topZ,
+        0, 0, 1, 2.0,
+        0.48, 0.96, 0.78, i * 1.1,
+      );
+      transCount++;
+    }
+    return { data: buf, opaqueCount, transCount, total: opaqueCount + transCount };
+  }
+
+  _hasClearLineOfSight(camPos, targetPos) {
+    if (!this.track?.rockSignedDistance) return true;
+    const dx = targetPos[0] - camPos[0], dy = targetPos[1] - camPos[1], dz = targetPos[2] - camPos[2];
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 12) return true;
+    const steps = Math.min(14, Math.max(4, Math.floor(dist / 55)));
+    for (let s = 1; s < steps; s++) {
+      const f = s / steps;
+      const sd = this.track.rockSignedDistance(camPos[0] + dx * f, camPos[1] + dy * f, camPos[2] + dz * f);
+      if (sd && sd.dist < 0.5) return false;
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // Minimal Diegetic Callout & Popup Overlay (ZERO 2D circles overlapping wings!)
+  // All 3D gates, thermal pillars & rival beacons are now rendered inside WebGPU
+  // with real reverse-Z depth32float occlusion and 180-deg shutter motion blur!
   // --------------------------------------------------------------------------
   renderAR(ctx, wPx, hPx, vp, camPos, view, timeSec = 0) {
     if (!ctx) return;
@@ -666,232 +763,57 @@ export class SkyChallengeSystem {
 
     const dpr = clamp(wPx / 1440, 0.75, 1.8);
     const pPos = view.pos;
+    // Project pilot center so 2D text labels never overlap the athlete's wingsuit silhouette
+    const pilotScr = project3D(vp, pPos[0], pPos[1], pPos[2], wPx, hPx);
+    const overlapsPilot = (sx, sy) => {
+      if (!pilotScr) return false;
+      return Math.abs(sx - pilotScr[0]) < 155 * dpr && Math.abs(sy - pilotScr[1]) < 95 * dpr;
+    };
 
-    // 1. Render 3D Spiraling Thermal Updraft Pillars (in Explore mode)
-    if (this.pillars.length) {
-      for (const pil of this.pillars) {
-        const dist = Math.hypot(pil.pos[0] - camPos[0], pil.pos[1] - camPos[1]);
-        if (dist > 2600) continue;
-        const alpha = clamp(1 - (dist - 1400) / 1200, 0.14, 0.68);
-        ctx.save();
-        for (let strand = 0; strand < 2; strand++) {
-          ctx.beginPath();
-          let started = false;
-          for (let k = 0; k <= 26; k++) {
-            const frac = k / 26;
-            const z = mix(pil.pos[2], Math.min(pil.topZ, pil.pos[2] + 420), frac);
-            const ang = frac * TAU * 2.5 - timeSec * 1.8 + strand * Math.PI;
-            const rad = pil.radius * (0.55 + 0.35 * Math.sin(frac * Math.PI));
-            const pr = project3D(vp, pil.pos[0] + Math.cos(ang) * rad, pil.pos[1] + Math.sin(ang) * rad, z, wPx, hPx);
-            if (!pr) { started = false; continue; }
-            if (!started) { ctx.moveTo(pr[0], pr[1]); started = true; }
-            else ctx.lineTo(pr[0], pr[1]);
-          }
-          ctx.strokeStyle = strand === 0 ? `rgba(130, 245, 195, ${alpha * 0.55})` : `rgba(255, 214, 130, ${alpha * 0.42})`;
-          ctx.lineWidth = 2.2 * dpr;
-          ctx.stroke();
-        }
-        const labelP = project3D(vp, pil.pos[0], pil.pos[1], clamp(pPos[2], pil.pos[2] + 35, pil.topZ - 30), wPx, hPx);
-        if (labelP && dist < 1150 && labelP[0] > 40 && labelP[0] < wPx - 40 && labelP[1] > 40 && labelP[1] < hPx - 40) {
-          ctx.font = `600 ${Math.round(11 * dpr)}px "Inter","PingFang SC",sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.fillStyle = `rgba(165, 255, 212, ${clamp(alpha + 0.2, 0.3, 0.9)})`;
-          ctx.fillText(`🌀 热气流柱 · ${Math.round(dist)}m`, labelP[0], labelP[1]);
-        }
-        ctx.restore();
-      }
-    }
-
-    // 2. Flight-path lead dots from pilot toward the next active 3D ring
+    // 1. Subtle Distance Callout above the NEXT active 3D Gate (only when rock-LOS is clear!)
     const nextRing = this.nextActiveRing(pPos);
-    if (nextRing && this.mode === 'rings') {
-      const distToNext = Math.hypot(nextRing.pos[0] - pPos[0], nextRing.pos[1] - pPos[1], nextRing.pos[2] - pPos[2]);
-      if (distToNext > 24 && distToNext < 650) {
-        ctx.save();
-        for (let i = 1; i <= 5; i++) {
-          const f = ((i + (timeSec * 2.2) % 1) / 6.2);
-          if (f >= 0.96) continue;
-          const gx = mix(pPos[0], nextRing.pos[0], f);
-          const gy = mix(pPos[1], nextRing.pos[1], f);
-          const gz = mix(pPos[2], nextRing.pos[2], f) + Math.sin(f * Math.PI) * 2.5;
-          const pr = project3D(vp, gx, gy, gz, wPx, hPx);
-          if (!pr) continue;
-          const rPx = clamp((240 / pr[2]) * dpr, 1.8, 5.5);
-          ctx.beginPath();
-          ctx.arc(pr[0], pr[1], rPx, 0, TAU);
-          ctx.fillStyle = `rgba(255, 218, 138, ${(1 - f) * 0.55})`;
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-    }
-
-    // 3. Render 3D Perspective Aerial Rings (sorted far-to-near)
-    if (this.rings.length) {
-      const drawList = [];
-      for (const r of this.rings) {
-        if (r.missed) continue;
-        if (r.passed && (r.burstAge < 0 || r.burstAge > 0.72)) continue;
-        const d = Math.hypot(r.pos[0] - camPos[0], r.pos[1] - camPos[1], r.pos[2] - camPos[2]);
-        if (d > (this.mode === 'explore' ? 2800 : 1450)) continue;
-        drawList.push({ r, d });
-      }
-      drawList.sort((a, b) => b.d - a.d);
-
-      for (const { r, d } of drawList) {
-        const isNext = nextRing && r.id === nextRing.id;
-        const pal = RING_PALETTE[r.kind] || RING_PALETTE.gold;
-        const burst = r.passed ? clamp(r.burstAge / 0.72, 0, 1) : 0;
-        const radScale = r.passed ? 1 + burst * 0.85 : isNext ? 1 + 0.035 * Math.sin(timeSec * 4.5) : 1;
-        const rad = r.radius * radScale;
-        const fade = r.passed
-          ? (1 - burst) * (1 - burst)
-          : clamp(1 - (d - 650) / (this.mode === 'explore' ? 2150 : 800), 0.18, 1.0) * (isNext ? 1.0 : 0.68);
-
-        const segs = d < 350 ? 44 : 28;
-        const pts = [];
-        let ok = true;
-        for (let k = 0; k <= segs; k++) {
-          const a = (k / segs) * TAU;
-          const ca = Math.cos(a) * rad, sa = Math.sin(a) * rad;
-          const wx = r.pos[0] + r.right[0] * ca + r.up[0] * sa;
-          const wy = r.pos[1] + r.right[1] * ca + r.up[1] * sa;
-          const wz = r.pos[2] + r.right[2] * ca + r.up[2] * sa;
-          const pr = project3D(vp, wx, wy, wz, wPx, hPx);
-          if (!pr) { ok = false; break; }
-          pts.push(pr);
-        }
-        if (!ok || pts.length < 4) continue;
-
-        ctx.save();
-        ctx.globalAlpha = fade;
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
-
-        // Outer soft HDR glow halo
-        ctx.beginPath();
-        pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt[0], pt[1]) : ctx.lineTo(pt[0], pt[1])));
-        ctx.strokeStyle = pal.glow;
-        ctx.lineWidth = clamp((isNext ? 2100 : 1350) / d, 3.2, 18.0) * dpr;
-        ctx.stroke();
-
-        // Crisp bright metallic/neon core torus
-        ctx.beginPath();
-        pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt[0], pt[1]) : ctx.lineTo(pt[0], pt[1])));
-        ctx.strokeStyle = r.passed && r.perfect ? '#9effc8' : pal.core;
-        ctx.lineWidth = clamp((isNext ? 680 : 440) / d, 1.4, 5.2) * dpr;
-        ctx.stroke();
-
-        // Rotating inner bullseye ticks on the active target ring
-        if (isNext && !r.passed && d < 780) {
-          const innerR = rad * 0.42;
-          for (let q = 0; q < 4; q++) {
-            const a0 = timeSec * 1.3 + q * (Math.PI * 0.5);
-            const pA = project3D(
-              vp,
-              r.pos[0] + (r.right[0] * Math.cos(a0) + r.up[0] * Math.sin(a0)) * innerR,
-              r.pos[1] + (r.right[1] * Math.cos(a0) + r.up[1] * Math.sin(a0)) * innerR,
-              r.pos[2] + (r.right[2] * Math.cos(a0) + r.up[2] * Math.sin(a0)) * innerR,
-              wPx, hPx,
-            );
-            const pB = project3D(
-              vp,
-              r.pos[0] + (r.right[0] * Math.cos(a0 + 0.35) + r.up[0] * Math.sin(a0 + 0.35)) * innerR,
-              r.pos[1] + (r.right[1] * Math.cos(a0 + 0.35) + r.up[1] * Math.sin(a0 + 0.35)) * innerR,
-              r.pos[2] + (r.right[2] * Math.cos(a0 + 0.35) + r.up[2] * Math.sin(a0 + 0.35)) * innerR,
-              wPx, hPx,
-            );
-            if (pA && pB) {
-              ctx.beginPath();
-              ctx.moveTo(pA[0], pA[1]);
-              ctx.lineTo(pB[0], pB[1]);
-              ctx.strokeStyle = pal.stroke;
-              ctx.lineWidth = 2.0 * dpr;
-              ctx.stroke();
-            }
-          }
-
-          // Top label over active ring
-          const topP = project3D(vp, r.pos[0], r.pos[1], r.pos[2] + rad + 4.5, wPx, hPx);
-          if (topP) {
-            const pDist = Math.round(Math.hypot(r.pos[0] - pPos[0], r.pos[1] - pPos[1], r.pos[2] - pPos[2]));
-            ctx.font = `700 ${Math.round(12 * dpr)}px "Inter","PingFang SC",sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.shadowColor = 'rgba(0,0,0,0.75)';
-            ctx.shadowBlur = 6;
-            ctx.fillStyle = pal.core;
-            ctx.fillText(`${pal.badge} · ${pDist}m`, topP[0], topP[1]);
-          }
-        } else if (this.mode === 'explore' && !r.passed) {
-          const cP = project3D(vp, r.pos[0], r.pos[1], r.pos[2] + rad + 5, wPx, hPx);
-          if (cP && d < 1600) {
-            ctx.font = `600 ${Math.round(11 * dpr)}px "Inter","PingFang SC",sans-serif`;
-            ctx.textAlign = 'center';
-            ctx.fillStyle = pal.core;
-            ctx.fillText(`✦ ${Math.round(d)}m`, cP[0], cP[1]);
-          }
-        }
-        ctx.restore();
-      }
-    }
-
-    // 4. Rival Soren 3D Tactical Diamond Marker (in Race & Rings modes)
-    if ((this.mode === 'race' || this.mode === 'rings') && view.rival && view.rival.visible !== false) {
-      const rp = view.rival.pos;
-      const pr = project3D(vp, rp[0], rp[1], rp[2] + 1.9, wPx, hPx);
-      if (pr && pr[0] > 20 && pr[0] < wPx - 20 && pr[1] > 20 && pr[1] < hPx - 20) {
-        const dist = Math.round(Math.hypot(rp[0] - pPos[0], rp[1] - pPos[1], rp[2] - pPos[2]));
-        if (dist < 950) {
+    if (nextRing && !nextRing.passed) {
+      const pDist = Math.round(Math.hypot(nextRing.pos[0] - pPos[0], nextRing.pos[1] - pPos[1], nextRing.pos[2] - pPos[2]));
+      if (pDist < 1250) {
+        const labelWorld = [nextRing.pos[0], nextRing.pos[1], nextRing.pos[2] + nextRing.radius + 4.8];
+        const topP = project3D(vp, labelWorld[0], labelWorld[1], labelWorld[2], wPx, hPx);
+        if (topP && topP[0] > 60 && topP[0] < wPx - 60 && topP[1] > 55 && topP[1] < hPx - 70
+            && !overlapsPilot(topP[0], topP[1]) && this._hasClearLineOfSight(camPos, labelWorld)) {
+          const pal = RING_PALETTE[nextRing.kind] || RING_PALETTE.gold;
           ctx.save();
-          const sz = 6.5 * dpr;
-          ctx.translate(pr[0], pr[1]);
-          ctx.beginPath();
-          ctx.moveTo(0, -sz); ctx.lineTo(sz, 0); ctx.lineTo(0, sz); ctx.lineTo(-sz, 0); ctx.closePath();
-          ctx.fillStyle = 'rgba(255, 94, 58, 0.88)';
-          ctx.strokeStyle = '#ffe5d4';
-          ctx.lineWidth = 1.6 * dpr;
-          ctx.fill();
-          ctx.stroke();
-          ctx.font = `700 ${Math.round(11 * dpr)}px "Inter","PingFang SC",sans-serif`;
+          ctx.font = `600 ${Math.round(11.5 * dpr)}px "Inter","PingFang SC",sans-serif`;
           ctx.textAlign = 'center';
-          ctx.shadowColor = 'rgba(0,0,0,0.8)';
-          ctx.shadowBlur = 5;
-          ctx.fillStyle = '#ffd5c2';
-          ctx.fillText(`SOREN · ${dist}m`, 0, -sz - 6 * dpr);
+          ctx.shadowColor = 'rgba(0,0,0,0.82)';
+          ctx.shadowBlur = 6;
+          ctx.fillStyle = pal.core;
+          ctx.fillText(`${pal.badge} · ${pDist}m`, topP[0], topP[1]);
           ctx.restore();
         }
       }
     }
 
-    // 5. Landmark 3D Pins in Race mode (Arch +1500, Waterfalls +500, Bay Touchdown Bullseye +1000)
-    if (this.mode === 'race' && this.track) {
-      const pins = [];
-      const spA = this.track.spineAt(this.track.arch.s);
-      pins.push({ pos: [spA.x, spA.y, spA.zFloor + this.track.arch.zOffsetAboveFloor - 18], label: '🏔 天生桥穿洞 +1,500' });
-      this.track.waterfalls.forEach((wf, idx) => {
-        const spW = this.track.spineAt(wf.s);
-        pins.push({ pos: [spW.x + wf.uOffset * spW.rx, spW.y + wf.uOffset * spW.ry, 0.5 * (wf.zTop + wf.zBot)], label: `💧 ${idx + 1}号瀑布水雾 +500` });
-      });
-      const spF = this.track.spineAt(this.track.finishS);
-      pins.push({ pos: [spF.x, spF.y, 12], label: '🎯 海湾开伞着陆靶心 +1,000' });
-
-      for (const pin of pins) {
-        const dist = Math.hypot(pin.pos[0] - pPos[0], pin.pos[1] - pPos[1], pin.pos[2] - pPos[2]);
-        if (dist < 45 || dist > 1150) continue;
-        const pr = project3D(vp, pin.pos[0], pin.pos[1], pin.pos[2], wPx, hPx);
-        if (!pr || pr[0] < 40 || pr[0] > wPx - 40 || pr[1] < 40 || pr[1] > hPx - 40) continue;
-        ctx.save();
-        ctx.font = `600 ${Math.round(11.5 * dpr)}px "Inter","PingFang SC",sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.shadowColor = 'rgba(0,0,0,0.82)';
-        ctx.shadowBlur = 6;
-        ctx.fillStyle = '#ffe5b4';
-        ctx.fillText(`${pin.label} · ${Math.round(dist)}m`, pr[0], pr[1]);
-        ctx.restore();
+    // 2. Rival Soren distance tag (only when unoccluded & away from player body)
+    if ((this.mode === 'race' || this.mode === 'rings') && view.rival && view.rival.visible !== false) {
+      const rp = view.rival.pos;
+      const dist = Math.round(Math.hypot(rp[0] - pPos[0], rp[1] - pPos[1], rp[2] - pPos[2]));
+      if (dist > 14 && dist < 850) {
+        const tagPos = [rp[0], rp[1], rp[2] + 3.6];
+        const pr = project3D(vp, tagPos[0], tagPos[1], tagPos[2], wPx, hPx);
+        if (pr && pr[0] > 50 && pr[0] < wPx - 50 && pr[1] > 50 && pr[1] < hPx - 60
+            && !overlapsPilot(pr[0], pr[1]) && this._hasClearLineOfSight(camPos, tagPos)) {
+          ctx.save();
+          ctx.font = `700 ${Math.round(10.8 * dpr)}px "Inter","PingFang SC",sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.shadowColor = 'rgba(0,0,0,0.85)';
+          ctx.shadowBlur = 5;
+          ctx.fillStyle = '#ffd6c4';
+          ctx.fillText(`SOREN · ${dist}m`, pr[0], pr[1]);
+          ctx.restore();
+        }
       }
     }
 
-    // 6. Floating 3D Score / Perfect Popups
+    // 3. Floating 3D Score / Perfect Popups
     for (const pop of this._popups) {
       const pr = project3D(vp, pop.pos[0], pop.pos[1], pop.pos[2] + 6 + pop.age * 12, wPx, hPx);
       const x = pr ? clamp(pr[0], wPx * 0.22, wPx * 0.78) : wPx * 0.5;

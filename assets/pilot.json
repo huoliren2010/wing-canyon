@@ -21071,5 +21071,5 @@
     "prtBasis": "N x vec4f (bentNormal.xyz, ao.w)",
     "wrinkleFrame": "N x vec4f (garmentU, garmentV, compressDirAngleRad, wrinkleSusceptibility)"
   },
-  "bakeSeconds": 8.08
+  "bakeSeconds": 8.15
 }

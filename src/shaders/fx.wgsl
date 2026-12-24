@@ -205,15 +205,14 @@ fn volTap(q: vec2i, dims: vec2i) -> vec2i { return min(q * 4 + vec2i(2), dims - 
   let cloudBase = F.weather.x;
   let cloudTop = F.weather.y;
 
-  // low-sun crystal-clear gate: outside the tight forward solar aureole the near ~130 m canyon air
-  // stays razor-clear and deep-contrasted (no milky veil, no columns); cliff / arch / tree shadows
-  // in the shadow map carve real crepuscular shafts out of the aureole.
-  let gl = mix(0.28, 1.0, smoothstep(0.92, 0.996, mu));
-  let phH = hg(mu, 0.74) + 0.015;
+  // v4 Crystal-Clear Canyon Air + Shadow-Mapped Golden Crepuscular Sunbeams:
+  // Zero milky veil across non-sunward slopes; golden shafts emerge cleanly when looking toward the low sun!
+  let gl = smoothstep(0.42, 0.992, mu);
+  let phH = hg(mu, 0.78);
   let phC = mix(hg(mu, 0.80), hg(mu, -0.28), 0.22);
-  let shaftCol = mix(sunE, vec3f(lumS) * vec3f(1.06, 1.0, 0.88), 0.22);
+  let shaftCol = mix(sunE, vec3f(lumS) * vec3f(1.14, 0.96, 0.74), 0.28);
   let stormAmb = vec3f(0.54, 0.62, 0.76) * lumS * 0.16;
-  let sigS = 0.00027;                                        // clear-air scatter coefficient (1/m)
+  let sigS = 0.00032;
 
   let jit = ign(in.pos.xy, F.time.w);
   var T = 1.0;

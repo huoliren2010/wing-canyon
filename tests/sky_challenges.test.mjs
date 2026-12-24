@@ -96,3 +96,26 @@ test('FreeLookController: 360-degree spherical Chase orbit & Helmet head-turn pr
   fl.recenter(true);
   assert.equal(fl.isLooking, false);
 });
+
+test('SkyChallengeSystem.packGpuGates: packs finite 64-byte WebGPU 3D depth-occluded gate & thermal instances', () => {
+  const track = createTrack('fjord');
+  const sys = new SkyChallengeSystem(track, 'rings');
+  const sp = track.spineAt(180);
+  const view = { pos: [sp.x, sp.y, sp.zIdeal], rival: { visible: true, pos: [sp.x + 4, sp.y + 35, sp.zIdeal - 4] } };
+  const camPos = [sp.x, sp.y - 3.4, sp.zIdeal + 0.4];
+  const packedRings = sys.packGpuGates(view, camPos, 1.2);
+  assert.ok(packedRings.opaqueCount >= 6, 'packs visible upcoming 3D rings + rival beacon');
+  assert.equal(packedRings.transCount, 0);
+  assert.equal(packedRings.total, packedRings.opaqueCount);
+  for (let i = 0; i < packedRings.total * 16; i++) {
+    assert.ok(Number.isFinite(packedRings.data[i]), `finite float at ${i}`);
+  }
+
+  sys.setMode('explore');
+  const packedExp = sys.packGpuGates(view, camPos, 2.5);
+  assert.ok(packedExp.opaqueCount >= 4 && packedExp.transCount >= 4);
+  assert.equal(packedExp.total, packedExp.opaqueCount + packedExp.transCount);
+
+  sys.setMode('zen');
+  assert.equal(sys.packGpuGates(view, camPos, 0).total, 0);
+});

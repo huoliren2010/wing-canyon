@@ -98,6 +98,14 @@ const CSS = `
 .wc-modes button{border-radius:8px;padding:5px 4px;font-size:11px}
 .wc-copy{width:100%;border-radius:10px!important;padding:8px 10px!important;font-weight:600}
 .wc-hud.wc-director .wc-bl,.wc-hud.wc-director .wc-bc{opacity:.35}
+.wc-tl,.wc-tr,.wc-modebar,.wc-row,.wc-mission,.wc-bl,.wc-bc,.wc-br{transition:opacity .45s cubic-bezier(.22,1,.36,1),transform .45s cubic-bezier(.22,1,.36,1)}
+.wc-hud.wc-cinema-idle .wc-modebar,.wc-hud.wc-cinema-idle .wc-tr .wc-row{opacity:.10}
+.wc-hud.wc-cinema-idle .wc-modebar:hover,.wc-hud.wc-cinema-idle .wc-tr:hover .wc-row{opacity:1}
+.wc-hud.wc-cinema-idle .wc-hint{opacity:0;pointer-events:none}
+.wc-hud.wc-cinema-idle .wc-tl>div:first-child{opacity:.52}
+.wc-hud.wc-cinema-idle .wc-mission{opacity:.72}
+.wc-hud.wc-cinema-clean .wc-tl,.wc-hud.wc-cinema-clean .wc-tr,.wc-hud.wc-cinema-clean .wc-hint,.wc-hud.wc-cinema-clean .wc-bc,.wc-hud.wc-cinema-clean .wc-br{opacity:0;pointer-events:none}
+.wc-hud.wc-cinema-clean .wc-bl{opacity:.72}
 
 /* ---- Pause / Settings / Gameplay Guide Modal (Lighter frosted backdrop so bright fjord shines behind!) ---- */
 .wc-modal-wrap{position:fixed;inset:0;z-index:30;display:none;align-items:center;justify-content:center;padding:clamp(12px,2vw,26px);
@@ -183,6 +191,9 @@ export class HudTelemetry {
     this.director = false;
     this.menuOpen = false;
     this.menuTab = 'settings';
+    this._idleTimer = null;
+    this._cinemaIdle = false;
+    this.cleanCinema = false;
     if (!document.getElementById('wc-hud-style')) {
       const st = el('style');
       st.id = 'wc-hud-style';
@@ -440,6 +451,14 @@ export class HudTelemetry {
         </div>
       </div>`;
     root.appendChild(r);
+    const wakeHud = () => this.wakeCinemaHud();
+    if (typeof window !== 'undefined' && window?.addEventListener) {
+      window.addEventListener('pointermove', wakeHud, { passive: true });
+      window.addEventListener('pointerdown', wakeHud, { passive: true });
+      window.addEventListener('keydown', wakeHud, { passive: true });
+    }
+    this._wakeHandler = wakeHud;
+    this.wakeCinemaHud();
     this.f = {};
     r.querySelectorAll('[data-f]').forEach((n) => {
       this.f[n.getAttribute('data-f')] = n;
@@ -573,8 +592,37 @@ export class HudTelemetry {
     this._cls('paneGuide', 'on', isGuide);
   }
 
+  wakeCinemaHud() {
+    if (this._cinemaIdle) {
+      this._cinemaIdle = false;
+      this.root.classList.remove('wc-cinema-idle');
+    }
+    clearTimeout(this._idleTimer);
+    if (!this.menuOpen && !this.director) {
+      this._idleTimer = setTimeout(() => {
+        if (!this.menuOpen && !this.director) {
+          this._cinemaIdle = true;
+          this.root.classList.add('wc-cinema-idle');
+        }
+      }, 2800);
+    }
+  }
+
+  setCleanCinema(on) {
+    this.cleanCinema = Boolean(on);
+    this.root.classList.toggle('wc-cinema-clean', this.cleanCinema);
+    return this.cleanCinema;
+  }
+
   setMenu(open, state = {}) {
     this.menuOpen = !!open;
+    if (this.menuOpen) {
+      clearTimeout(this._idleTimer);
+      this._cinemaIdle = false;
+      this.root.classList.remove('wc-cinema-idle');
+    } else {
+      this.wakeCinemaHud();
+    }
     this._cls('modal', 'on', this.menuOpen);
     this.f.btnPause.setAttribute('aria-pressed', String(this.menuOpen));
     if (state.tab) this.setMenuTab(state.tab);
@@ -788,6 +836,12 @@ export class HudTelemetry {
 
   dispose() {
     clearTimeout(this._toastTimer);
+    clearTimeout(this._idleTimer);
+    if (this._wakeHandler && typeof window !== 'undefined' && window?.removeEventListener) {
+      window.removeEventListener('pointermove', this._wakeHandler);
+      window.removeEventListener('pointerdown', this._wakeHandler);
+      window.removeEventListener('keydown', this._wakeHandler);
+    }
     this.root.remove();
   }
 }

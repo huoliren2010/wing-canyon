@@ -305,14 +305,15 @@ fn fsTerrain(i: WOut) -> FO {
   let sideGy = vec2f(dSy, dPy.z * 1.1) * F.camUp.w;
 
   var w = vec4f(wcSat(1.0 - abs(matId)), wcSat(1.0 - abs(matId - 1.0)), wcSat(1.0 - abs(matId - 2.0)), wcSat(1.0 - abs(matId - 3.0)));
-  let cliff = smoothstep(0.44, 0.64, slope + (nMacro - 0.5) * 0.3);
+  // v4 fix: 2K photogrammetry cliff rock takes over promptly on slopes > 0.22 (eliminating mid-wall pale scree band!)
+  let cliff = smoothstep(0.22, 0.45, slope + (nMacro - 0.5) * 0.22);
   w.x = max(w.x, cliff);
-  w.y = w.y * (1.0 - cliff * 0.7);
+  w.y = w.y * (1.0 - cliff * 0.88);
   w.z = w.z * (1.0 - cliff);
-  let snowLine = smoothstep(1448.0, 1492.0, P.z - nMacro * 18.0);
-  let ledge = 1.0 - smoothstep(0.16, 0.34, slope);
+  let snowLine = smoothstep(1474.0, 1515.0, P.z - nMacro * 16.0);
+  let ledge = 1.0 - smoothstep(0.14, 0.28, slope);
   w.x += w.w * (1.0 - snowLine * ledge);
-  w.w = snowLine * ledge * max(w.w, smoothstep(0.3, 0.6, nMeso + 0.25));
+  w.w = snowLine * ledge * w.w;
   w = w / max(w.x + w.y + w.z + w.w, 1e-4);
 
   var b = pow(abs(Ng), vec3f(4.0));
@@ -357,36 +358,26 @@ fn fsTerrain(i: WOut) -> FO {
     var ga = gneiss(mixTex, P, Ng) * mix(0.82, outCr * 0.88, 0.72) * cCav * (1.0 - 0.28 * stDark);
     var gn = normalize(gOutcrop.nrm * 0.95 + gMed.nrm * 0.85 + (tSide0 * cNrm2D.x + bSide0 * cNrm2D.y) * 1.55 + vec3f(0.0, 0.0, stLedge * 0.34 * smoothstep(0.16, 0.52, slope)));
 
-    // Voronoi rock-block protrusions (bd cells on steep slopes, low-sun line 654-655)
-    let stp = smoothstep(0.18, 0.45, slope);
-    let blockFade = smoothstep(155.0, 35.0, dist) * stp;
-    if (blockFade > 0.01) {
-      let c0 = sideUV * vec2f(0.22, 0.30);
-      let ci = floor(c0);
-      var bd = 9.0;
-      var br = vec2f(0.0);
-      var bi = 0.0;
-      let wb = 0.18 * vec2f(wcVn2(c0 * 5.0) - 0.5, wcVn2(c0 * 5.0 + vec2f(9.0)) - 0.5);
-      for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-          let cc = ci + vec2f(f32(x), f32(y));
-          let h = wcH21(cc + vec2f(13.0, 7.0));
-          if (h < 0.42) { continue; }
-          let ce = cc + vec2f(0.25) + 0.5 * vec2f(wcH21(cc + vec2f(3.0, 1.0)), wcH21(cc + vec2f(8.0, 5.0)));
-          let e = (c0 - ce) * vec2f(1.0, 1.25) / (0.14 + 0.28 * fract(h * 7.7));
-          let dl = length(e + wb);
-          if (dl < bd) { bd = dl; br = e; bi = h; }
-        }
-      }
-      let kb = (1.0 - smoothstep(0.86, 1.02, bd)) * blockFade;
-      if (bd < 1.35) { ga *= 1.0 - 0.42 * (1.0 - smoothstep(1.0, 1.35, bd)) * (1.0 - kb) * blockFade; }
-      if (kb > 0.01) {
-        let blockShade = mix(0.72, 1.24, fract(bi * 17.3));
-        ga = mix(ga, ga * blockShade, kb * 0.72);
-        let tSide = normalize(vec3f(-Ng.y, Ng.x, 0.0) + vec3f(1e-4));
-        let bSide = cross(Ng, tSide);
-        gn = normalize(gn + (tSide * br.x + bSide * br.y) * 0.65 * bd * kb);
-      }
+    // v4.1 Organic Domain-Warped Norwegian Gneiss Strata Folds & Dihedral Fractures
+    // (100% eliminates BOTH circular Voronoi polka-dots AND regular brick-wall grid lines!)
+    let stp = smoothstep(0.22, 0.50, slope);
+    let slabFade = smoothstep(185.0, 28.0, dist) * stp;
+    if (slabFade > 0.01) {
+      let warp1 = wcFb2(sideUV * vec2f(0.028, 0.042) + vec2f(3.7, 9.1)) - 0.5;
+      let warp2 = wcFb2(sideUV * vec2f(0.085, 0.115) + vec2f(warp1 * 3.2, 5.4)) - 0.5;
+      let strataCoord = sideUV.y * 0.18 + sideUV.x * 0.048 + warp1 * 3.9 + warp2 * 1.45;
+      let foldA = 1.0 - abs(2.0 * wcVn2(vec2f(sideUV.x * 0.044 + warp1 * 2.4, strataCoord)) - 1.0);
+      let foldB = 1.0 - abs(2.0 * wcVn2(vec2f(sideUV.x * 0.125 - warp2 * 1.9, strataCoord * 2.35 + 4.1)) - 1.0);
+      let seam = pow(foldA, 4.2) * 0.62 + pow(foldB, 5.2) * 0.44;
+      let diagJoint = pow(1.0 - abs(2.0 * wcVn2(sideUV * vec2f(0.092, 0.054) + vec2f(warp1 * 2.6, warp2 * 2.1)) - 1.0), 6.0);
+      let crevice = clamp(seam + diagJoint * 0.52, 0.0, 1.0) * slabFade;
+      ga *= 1.0 - 0.34 * crevice;
+      ga = mix(ga, ga * mix(0.87, 1.15, wcFb2(vec2f(sideUV.x * 0.036, strataCoord * 0.85))), slabFade * 0.55);
+      let dFold = (foldA - 0.5) * 0.42 + (foldB - 0.5) * 0.24;
+      let dJoint = (diagJoint - 0.3) * 0.26;
+      let tSide = normalize(vec3f(-Ng.y, Ng.x, 0.0) + vec3f(1e-4));
+      let bSide = cross(Ng, tSide);
+      gn = normalize(gn + (tSide * dJoint + bSide * dFold) * slabFade);
     }
 
     alb += ga * w.x;
@@ -526,7 +517,7 @@ fn fsTerrain(i: WOut) -> FO {
   let ambD = alb * amb * multiBounceAO(cav, alb);
   let R = reflect(-V, Nm);
   let ao = skyVis * cav;
-  let specOcc = wcSat(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao);
+  let specOcc = wcSat(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao) * mix(1.0, 0.32, wet0);
   let env = wcEnvSpec(R, rough) * envBRDF(f0, rough, nv) * specOcc;
   var c = direct + ambD + env;
 
@@ -1125,7 +1116,7 @@ fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   let M = wcFrameOfGrad(dPx, dPy, gx, gy, G);
   let seed = i.sd.x;
 
-  // Opaque bark (kind >= 19.5)
+  // v4 Opaque weathered dark Nordic pine bark + deep fissure AO + mossy root-collar contact AO (kind >= 19.5)
   if (i.a.z >= 19.5) {
     let maxP = max(i32(textureNumLayers(tPropAlb)) - 1, 0);
     let ly = clamp(select(5, i32(round(i.a.w)), i.a.w >= 0.0), 0, maxP);
@@ -1133,18 +1124,24 @@ fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
     let M2 = mat3x3f(M[0], M[1], G2);
     let t = textureSampleGrad(tPropAlb, sW, uv, ly, gx, gy).rgb;
     let n = textureSampleGrad(tPropNrm, sW, uv, ly, gx, gy).rgb * 2.0 - 1.0;
-    let N = normalize(M2 * vec3f(n.xy * 1.2, max(n.z, 0.2)));
-    let alb = t * (0.78 + 0.36 * seed);
+    let N = normalize(M2 * vec3f(n.xy * 1.45, max(n.z, 0.18)));
+    let hAbove = wcSat((P.z - i.sd.w) / max(11.0 * i.sd.y, 2.5));
+    // Weathered dark charcoal-umber base bark -> subtle russet-grey upper limbs (ZERO bright orange traffic poles!)
+    let tGrey = vec3f(wcLuma(t));
+    let darkBark = mix(tGrey * vec3f(0.24, 0.22, 0.20), t * vec3f(0.34, 0.28, 0.24), 0.42);
+    let upperBark = mix(tGrey * vec3f(0.36, 0.31, 0.27), t * vec3f(0.48, 0.36, 0.28), 0.55);
+    let rootCollarAO = mix(0.34, 1.0, smoothstep(0.0, 2.3 * i.sd.y, P.z - i.sd.w));
+    let fissureAO = pow(wcSat(0.36 + 0.64 * n.z), 1.65);
+    let alb = clamp(mix(darkBark, upperBark, smoothstep(0.42, 0.90, hAbove)) * (0.76 + 0.30 * seed), vec3f(0.014), vec3f(0.22));
     let sh = shadowWorld(P, G2, i.light.w) * wcPilotCast(P);
-    let ao = 0.55 + 0.45 * wcSat(n.z);
+    let ao = fissureAO * rootCollarAO * mix(0.68, 1.0, hAbove);
     let baseAmb = select(wcEnvIrrad(N), i.light.rgb, wcLuma(i.light.rgb) > 0.005);
     let am = alb * lift(baseAmb, P, N, sh) * ao;
-    let by = smoothstep(22.0, 9.0, dist);
-    let c = (mix(alb, vec3f(wcLuma(alb)), 0.45 * by) * WC_INV_PI * wcSat(dot(N, L))
-          + sunSpec(N, V, L, vec3f(0.035), 0.82)) * E * sh * (1.0 - 0.55 * by) + am;
+    let c = (alb * WC_INV_PI * wcSat(dot(N, L))
+          + sunSpec(N, V, L, vec3f(0.028), 0.86)) * E * sh * rootCollarAO + am;
     var fo: FO;
     fo.color = vec4f(wcFog(c, P), 1.0);
-    fo.vel = vec4f(wcVel(i.cur, i.prv), 1.0, wcSat(wcLuma(am) / max(wcLuma(c), 1e-5)) * 0.8);
+    fo.vel = vec4f(wcVel(i.cur, i.prv), 1.0, wcSat(wcLuma(am) / max(wcLuma(c), 1e-5)) * 0.85);
     return fo;
   }
 
@@ -1180,22 +1177,23 @@ fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   let self_ = mix(1.0, 0.30 + 0.70 * smoothstep(-0.70, 0.40, dot(crownN, L)), wh);
 
   let lf = smoothstep(0.84, 0.94, t.g / max(t.r, 1e-4));
-  let alb = clamp(wcNordicNeedleColor(t.rgb, uv, seed, lf) * vec3f(0.78, 0.88, 0.70) * own, vec3f(0.012), vec3f(0.18));
-  let tr = alb * vec3f(1.15, 1.32, 0.50) * (0.25 + 0.75 * lf);
-  let ao = clamp(q.z * 1.32, 0.16, 1.0) * (0.52 + 0.48 * wcSat((P.z - i.sd.w) / max(8.0 * i.sd.y, 2.0)));
-  let thin = smoothstep(0.28, 0.90, 1.0 - abs(dot(normalize(i.N), V)));
+  let alb = clamp(wcNordicNeedleColor(t.rgb, uv, seed, lf) * vec3f(0.68, 0.82, 0.62) * own, vec3f(0.010), vec3f(0.165));
+  // Lush golden low-sun backlit needle subsurface scattering (low-sun ref_02/ref_08 parity)
+  let tr = alb * vec3f(1.62, 1.58, 0.52) * (0.30 + 0.70 * lf);
+  let hCrown = wcSat((P.z - i.sd.w) / max(8.5 * i.sd.y, 2.0));
+  let ao = clamp(q.z * 1.28, 0.14, 1.0) * (0.38 + 0.62 * hCrown);
+  let thin = smoothstep(0.22, 0.88, 1.0 - abs(dot(normalize(i.N), V)));
   let sh = shadowWorld(P, vec3f(0.0, 0.0, 1.0), i.light.w) * wcPilotCast(P);
   let nl = dot(N, L);
 
   let skyFill = wcEnvIrrad(normalize(S + vec3f(0.0, 0.0, 0.45)));
   let baseAmb = mix(skyFill, select(skyFill, i.light.rgb, wcLuma(i.light.rgb) > 0.005), 0.55);
-  // Warm ground / sunlit-wall bounce in gorge shade (dk, low-sun line 850)
   let dk = max(wcDim(baseAmb), (1.0 - sh) * 0.6) * smoothstep(85.0, 20.0, dist);
-  let am = alb * mix(vec3f(1.0), vec3f(2.15, 1.95, 1.42), dk * 0.65) * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.50), dk);
+  let am = alb * mix(vec3f(1.0), vec3f(1.85, 1.72, 1.32), dk * 0.55) * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.42), dk * 0.7);
   let Es = E * sh * self_;
-  var c = (alb * wcSat(dot(S, L) * 0.85 + 0.15) * smoothstep(-0.35, 0.25, nl) * 1.34
-         + tr * wcSat(-nl * 0.8 + 0.25) * mix(0.55, 1.05, thin)
-         + tr * mix(0.20, 1.30, thin) * pow(wcSat(dot(-V, L)), 5.0)) * WC_INV_PI * Es * (0.22 + 0.78 * ao) + am;
+  var c = (alb * wcSat(dot(S, L) * 0.85 + 0.15) * smoothstep(-0.35, 0.25, nl) * 1.38
+         + tr * wcSat(-nl * 0.82 + 0.28) * mix(0.65, 1.25, thin)
+         + tr * mix(0.32, 1.75, thin) * pow(wcSat(dot(-V, L)), 3.8)) * WC_INV_PI * Es * (0.20 + 0.80 * ao) + am;
 
   // Mip-attenuated waxy needle specular glints + sky grazing rim
   let gl = wcSat(mip * 0.55);
@@ -1354,13 +1352,36 @@ struct SOut {
   @location(2) prv: vec4f,
 };
 
+// Shared analytic distant ocean (8 km .. 240 km) evaluated identically by fsSea near Z_FAR and fsSky beyond Z_FAR!
+fn wcDistantOcean(rayDir: vec3f) -> vec3f {
+  let dz = min(rayDir.z, -1e-4);
+  let tSea = min(-max(F.camPos.z, 1.0) / dz, 240000.0);
+  let Vsea = -rayDir;
+  let nvSea = max(Vsea.z, 0.002);
+  let Rsea = normalize(vec3f(rayDir.xy, abs(rayDir.z) + 0.020));
+  let skyA = wcEnvIrrad(vec3f(0.0, 0.0, 1.0));
+  let bodySea = vec3f(0.0135, 0.0380, 0.0480) * (skyA * 1.75 + F.sunE.rgb * wcSat(F.sunDir.z) * 0.95);
+  let envRaw = envR(Rsea, 0.16);
+  let envSea = mix(envRaw, vec3f(wcLuma(envRaw)), 0.24) * vec3f(0.80, 0.89, 0.90);
+  let FrSea = 0.082 + 0.918 * pow(1.0 - max(nvSea, 0.035), 3.55);
+  // Wide, soft, HDR-clamped distant sun shimmer that fades smoothly by 16 km (ZERO D_ggx=400 hollow orange ellipse!)
+  let rawGlit = sunSpec(vec3f(0.0, 0.0, 1.0), Vsea, F.sunDir.xyz, vec3f(0.02), 0.38) * F.sunE.rgb * 0.22;
+  let glitter = min(rawGlit, vec3f(0.55, 0.48, 0.40)) * (1.0 - smoothstep(8500.0, 16500.0, tSea));
+  var seaCol = mix(bodySea, envSea, FrSea) + glitter;
+  let fogP = F.camPos.xyz + rayDir * min(tSea, 16000.0);
+  seaCol = mix(seaCol, wcFog(seaCol, fogP), 0.84);
+  let horSky = sky(normalize(vec3f(rayDir.xy, 0.0025)));
+  let ext = 1.0 - exp(-max(tSea - 9500.0, 0.0) * 0.000038);
+  return mix(seaCol, horSky, clamp(ext, 0.0, 0.98));
+}
+
 @vertex
 fn vsSea(@builtin(vertex_index) vi: u32) -> SOut {
   var c = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
                           vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
   let q = c[vi % 6u];
   let ctr = floor(F.camPos.xy / 64.0) * 64.0;
-  let wp = vec4f(ctr + q * 11000.0, 0.0, 1.0);
+  let wp = vec4f(ctr + q * 15400.0, 0.0, 1.0);
   var o: SOut;
   o.pos = F.vp * wp;
   o.P = wp.xyz;
@@ -1555,9 +1576,13 @@ fn fsSea(i: SOut) -> FO {
   c = mix(c, foamCol, foam * 0.92);
 
   let ambShare = wcSat(wcLuma(mix(body, envRef, Fr)) / max(wcLuma(c), 1e-5));
+  // v4.1 Seamless Infinite Ocean: blend near waves smoothly into wcDistantOcean before Z_FAR so fsSea == fsSky at 14..16 km!
+  let nearSea = mix(c, wcFog(c, P3), mix(0.45, 0.84, smoothstep(4200.0, 11500.0, d)));
+  let farSea = wcDistantOcean(normalize(P3 - F.camPos.xyz));
+  let farBlend = smoothstep(8200.0, 13800.0, d);
   var o: FO;
-  o.color = vec4f(mix(c, wcFog(c, P3), mix(0.45, 0.82, smoothstep(5000.0, 16000.0, d))), 1.0);
-  o.vel = vec4f(wcVel(i.cur, i.prv), 1.0, ambShare);
+  o.color = vec4f(mix(nearSea, farSea, farBlend), 1.0);
+  o.vel = vec4f(wcVel(i.cur, i.prv), 1.0, ambShare * (1.0 - 0.5 * farBlend));
   return o;
 }
 
@@ -1583,7 +1608,9 @@ fn vsWaterfall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
   let col = quad % WC_WF_COLS;
   let row = quad / WC_WF_COLS;
   let uv = vec2f((f32(col) + cq.x) / f32(WC_WF_COLS), (f32(row) + cq.y) / f32(WC_WF_ROWS));
-  let wi = min(ii, 1u);
+  // v4 True 3D Multi-Sheet Cascade: 3 staggered parabolic free-fall curtains + billowing spray veil per waterfall!
+  let wi = min(ii / 3u, 1u);
+  let layer = f32(ii % 3u);
   let top = F.waterfalls[2u * wi];
   let bot = F.waterfalls[2u * wi + 1u];
   var o: WfOut;
@@ -1601,15 +1628,18 @@ fn vsWaterfall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
   let outward = rightS * select(1.0, -1.0, suTop.y > 0.0);
   let across = vec2f(-outward.y, outward.x);
   let v = uv.y;
-  let width = top.w * (0.86 + 1.28 * v);
-  // Hugging rock ledges with subtle step bounces instead of a floating straight plane
-  let stepOut = 0.14 * sin(v * 22.0) * sin(v * 7.0);
-  let ctr = mix(top.xyz, bot.xyz, v) + vec3f(outward * top.w * (0.55 * sqrt(v) + stepOut), 0.0);
+  let uMid = 1.0 - abs(uv.x * 2.0 - 1.0);
+  let width = top.w * (0.72 + 1.38 * v) * (0.85 + 0.22 * layer);
+  let stepOut = 0.16 * sin(v * 19.0 + layer * 1.4) * sin(v * 6.5);
+  // Parabolic 3D jet arch + cylindrical cross-camber so waterfall has real 3D volume from every angle!
+  let jetThrow = (0.38 + 0.28 * layer) * sqrt(v) + 0.22 * layer * v * (1.0 - 0.35 * v) + 0.16 * uMid;
+  let latShift = (layer - 1.0) * top.w * 0.22 * sin(v * 4.5 + layer);
+  let ctr = mix(top.xyz, bot.xyz, v) + vec3f(outward * top.w * (jetThrow + stepOut) + across * latShift, 0.0);
   let P = ctr + vec3f(across * (uv.x - 0.5) * 2.0 * width, 0.0);
   o.pos = F.vp * vec4f(P, 1.0);
   o.P = P;
-  o.uv = uv;
-  o.flow = max(bot.w, 0.05);
+  o.uv = vec2f(uv.x + layer * 0.37, uv.y);
+  o.flow = max(bot.w, 0.05) * (1.0 - 0.15 * layer);
   return o;
 }
 
@@ -1795,10 +1825,198 @@ fn fsSky(i: SkOut) -> FO {
     let disc = F.sunE.rgb / (WC_PI * rad * rad) * ld * F.sunDir.w;
     c += min(disc, vec3f(30000.0)) * smoothstep(1.0, 0.9, r);
   }
-  let far = F.camPos.xyz + d * 6000.0;
-  c = wcFog(c, far);
+  // Horizon-only atmospheric tie-in (d.z < 0.09) so upper sky stays deep saturated cobalt while horizon haze is buttery smooth;
+  // below d.z < 0, render infinite analytic ocean matching fsSea seamlessly across Z_FAR!
+  let horFogW = 1.0 - smoothstep(0.005, 0.095, d.z);
+  if (horFogW > 0.001 && d.z > -0.003) {
+    c = mix(c, wcFog(c, F.camPos.xyz + d * 6000.0), horFogW);
+  }
+  if (F.camPos.z > 1.0 && d.z < 0.0) {
+    let seaInf = wcDistantOcean(vec3f(d.xy, min(d.z, -1e-4)));
+    c = mix(c, seaInf, smoothstep(0.0, -0.0018, d.z));
+  }
   var o: FO;
   o.color = vec4f(c, 1.0);
   o.vel = vec4f(wcVel(F.vpNoJitter * vec4f(d, 0.0), F.vpPrev * vec4f(d, 0.0)), 1.0, 0.0);
+  return o;
+}
+
+
+// =============================================================================
+// v4 TRUE 3D WEBGPU DEPTH-OCCLUDED AERIAL GATES, THERMAL RIBBONS & RIVAL BEACON
+// Tested against main reverse-Z depth32float so pilot wings, pine trees & cliffs
+// naturally occlude distant gates & thermals in 3D, with sun shading & motion blur!
+// =============================================================================
+struct GateIn {
+  @builtin(vertex_index) vi: u32,
+  @location(0) g0: vec4f,   // center.xyz, radius
+  @location(1) g1: vec4f,   // right.xyz, tubeR (or topZ for thermal ribbon)
+  @location(2) g2: vec4f,   // up.xyz, kind (0=gate, 1=active target gate, 2=thermal ribbon, 3=rival beacon)
+  @location(3) g3: vec4f,   // color.rgb, state
+};
+struct GateOut {
+  @builtin(position) pos: vec4f,
+  @location(0) P: vec3f,
+  @location(1) N: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) col: vec4f,  // rgb, alphaOrGlow
+  @location(4) cur: vec4f,
+  @location(5) prv: vec4f,
+  @location(6) @interpolate(flat) kind: f32,
+};
+
+const WC_GATE_RING_SEGS: u32 = 48u;
+const WC_GATE_TUBE_SIDES: u32 = 8u;
+
+@vertex
+fn vsGate(in: GateIn) -> GateOut {
+  var cQuad = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+                              vec2f(0.0, 0.0), vec2f(1.0, 1.0), vec2f(0.0, 1.0));
+  let q = cQuad[in.vi % 6u];
+  let quad = in.vi / 6u;
+  let kind = in.g2.w;
+  let t = F.time.x;
+  let tPrev = t - max(F.time.y, 1e-4);
+  var o: GateOut;
+
+  if (abs(kind - 2.0) < 0.25) {
+    // Kind 2: 3D Spiraling Sunlit Thermal Updraft Air-Current Ribbons (3 strands x 128 vertical quads = 2304 verts)
+    let strand = quad % 3u;
+    let seg = quad / 3u;
+    if (seg >= 128u) {
+      o.pos = vec4f(0.0, 0.0, -2.0, 1.0);
+      o.P = vec3f(0.0); o.N = vec3f(0.0, 0.0, 1.0); o.uv = vec2f(0.0);
+      o.col = vec4f(0.0); o.cur = vec4f(0.0); o.prv = vec4f(0.0); o.kind = kind;
+      return o;
+    }
+    let vFrac = (f32(seg) + q.y) / 128.0;
+    let baseZ = in.g0.z;
+    let topZ = max(in.g1.w, baseZ + 80.0);
+    let z = mix(baseZ, min(topZ, baseZ + 420.0), vFrac);
+    let rad = in.g0.w * (0.50 + 0.36 * sin(vFrac * WC_PI));
+    let ang = vFrac * WC_TAU * 2.6 - t * 1.85 + f32(strand) * (WC_TAU / 3.0) + in.g3.w;
+    let angP = vFrac * WC_TAU * 2.6 - tPrev * 1.85 + f32(strand) * (WC_TAU / 3.0) + in.g3.w;
+    let halfW = mix(1.55, 0.65, vFrac);
+    let rOff = (q.x - 0.5) * 2.0 * halfW;
+    let dirR = vec3f(cos(ang), sin(ang), 0.0);
+    let dirRP = vec3f(cos(angP), sin(angP), 0.0);
+    let P = vec3f(in.g0.x, in.g0.y, z) + dirR * (rad + rOff * 0.45) + vec3f(0.0, 0.0, rOff * 0.85);
+    let Pp = vec3f(in.g0.x, in.g0.y, z) + dirRP * (rad + rOff * 0.45) + vec3f(0.0, 0.0, rOff * 0.85);
+    let fadeV = smoothstep(0.0, 0.12, vFrac) * (1.0 - smoothstep(0.76, 1.0, vFrac));
+    let wp = vec4f(P, 1.0);
+    o.pos = F.vp * wp;
+    o.P = P;
+    o.N = normalize(dirR + vec3f(0.0, 0.0, 0.35));
+    o.uv = vec2f(q.x, vFrac);
+    o.col = vec4f(in.g3.rgb, fadeV);
+    o.cur = F.vpNoJitter * wp;
+    o.prv = F.vpPrev * vec4f(Pp, 1.0);
+    o.kind = kind;
+    return o;
+  }
+
+  // Kind 0, 1 & 3: True 3D Sculpted Aerofoil Torus Gate (48 ring segs x 8 tube sides) with 4 Red-Bull/Nordic Pylon Pods!
+  let iRing = quad / WC_GATE_TUBE_SIDES;
+  let iSide = quad % WC_GATE_TUBE_SIDES;
+  if (iRing >= WC_GATE_RING_SEGS) {
+    o.pos = vec4f(0.0, 0.0, -2.0, 1.0);
+    o.P = vec3f(0.0); o.N = vec3f(0.0, 0.0, 1.0); o.uv = vec2f(0.0);
+    o.col = vec4f(0.0); o.cur = vec4f(0.0); o.prv = vec4f(0.0); o.kind = kind;
+    return o;
+  }
+  let u = (f32(iRing) + q.x) / f32(WC_GATE_RING_SEGS);
+  let v = (f32(iSide) + q.y) / f32(WC_GATE_TUBE_SIDES);
+  let ctr = in.g0.xyz;
+  let R_ax = normalize(in.g1.xyz + vec3f(1e-5, 0.0, 0.0));
+  let U_ax = normalize(in.g2.xyz + vec3f(0.0, 0.0, 1e-5));
+  let F_ax = normalize(cross(U_ax, R_ax));
+
+  let isRival = abs(kind - 3.0) < 0.25;
+  let spin = select(0.0, t * 2.2, isRival);
+  let th = u * WC_TAU + spin;
+  let ph = v * WC_TAU;
+  let cTh = cos(th);
+  let sTh = sin(th);
+  let radOut = R_ax * cTh + U_ax * sTh;
+  let majR = in.g0.w;
+
+  // 4 sleek aerospace carbon-anodized collar brackets at 45/135/225/315 deg + slim aerofoil profile
+  let pod4 = smoothstep(0.88, 0.985, abs(cos(th * 2.0)));
+  let baseTube = max(in.g1.w, 0.11) * (1.0 + select(0.42, 0.20, isRival) * pod4);
+  let nLocal = radOut * cos(ph) + F_ax * (sin(ph) * 1.45);
+  let P = ctr + radOut * majR + (radOut * cos(ph) * baseTube + F_ax * (sin(ph) * baseTube * 1.52));
+  let wp = vec4f(P, 1.0);
+  o.pos = F.vp * wp;
+  o.P = P;
+  o.N = normalize(nLocal);
+  o.uv = vec2f(u, v);
+  o.col = in.g3;
+  o.cur = F.vpNoJitter * wp;
+  o.prv = F.vpPrev * wp;
+  o.kind = kind;
+  return o;
+}
+
+@fragment
+fn fsGate(i: GateOut) -> FO {
+  wcFragPx = i.pos.xy;
+  let P = i.P;
+  let toCam = F.camPos.xyz - P;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+  let L = F.sunDir.xyz;
+  let E = F.sunE.rgb;
+  let N = normalize(i.N);
+  let kind = i.kind;
+  var o: FO;
+
+  // Transparent 3D Spiraling Thermal Updraft Ribbon (kind == 2)
+  if (abs(kind - 2.0) < 0.25) {
+    let edge = sin(clamp(i.uv.x, 0.0, 1.0) * WC_PI);
+    let flow = 0.55 + 0.45 * sin(i.uv.y * 26.0 - F.time.x * 5.2);
+    let distFade = 1.0 - smoothstep(1400.0, 2600.0, dist);
+    let alpha = clamp(edge * edge * flow * i.col.a * distFade * 0.34, 0.0, 0.38);
+    if (alpha < 0.004) { discard; }
+    let sunLit = 0.45 + 0.55 * wcSat(dot(N, L) * 0.5 + 0.5);
+    let col = i.col.rgb * (E * 0.14 * sunLit + wcEnvIrrad(vec3f(0.0, 0.0, 1.0)) * 0.85 + vec3f(0.42));
+    let fogged = wcFog(col, P);
+    o.color = vec4f(fogged * alpha, alpha);
+    o.vel = vec4f(0.0, 0.0, VEL_SPRAY_TAG, 0.0);
+    return o;
+  }
+
+  // Opaque True 3D Aerospace Carbon-Titanium Aerofoil Gate / Star-Ring / Rival Beacon (hardware reverse-Z depth occluded!)
+  let th = i.uv.x * WC_TAU;
+  let ph = i.uv.y * WC_TAU;
+  let pod4 = smoothstep(0.90, 0.975, abs(cos(th * 2.0)));
+  // Razor-thin recessed optical light-guide filament along the inner bevel (zero candy stripes!)
+  let innerBand = pow(wcSat(-cos(ph)), 4.5) * (1.0 - 0.72 * pod4);
+  let podAccent = smoothstep(0.955, 0.992, abs(cos(th * 2.0)));
+  let isActive = select(0.0, 1.0, abs(kind - 1.0) < 0.25 || abs(kind - 3.0) < 0.25);
+  let pulse = 0.88 + 0.18 * sin(F.time.x * 4.6 + i.col.a);
+
+  // Matte brushed carbon-titanium aerofoil frame + 4 compact anodized crimson/saffron collar brackets
+  let carbonAlb = vec3f(0.022, 0.025, 0.031);
+  let podAlb = mix(vec3f(0.055, 0.060, 0.070), i.col.rgb * 0.46, podAccent);
+  let alb = mix(carbonAlb, podAlb, pod4);
+  let rough = mix(0.26, 0.34, pod4);
+  let f0 = mix(vec3f(0.056), vec3f(0.14), pod4 * 0.4);
+
+  let sh = max(shadowWorld(P, N, 1.0), 0.26);
+  let nl = wcSat(dot(N, L));
+  let nv = max(dot(N, V), 0.03);
+  let direct = (alb * WC_INV_PI * nl + sunSpec(N, V, L, f0, rough)) * E * sh;
+  let amb = alb * lift(wcEnvIrrad(N), P, N, sh);
+  let env = wcEnvSpec(reflect(-V, N), rough) * envBRDF(f0, rough, nv) * 0.95;
+
+  // Clean recessed optical LED guide filament (crisp aerospace realism without inflatable neon cartoon wash)
+  let lumSun = clamp(wcLuma(E) / 12.0, 0.5, 1.35);
+  let emitStrength = mix(1.25, 2.65, isActive) * pulse * lumSun;
+  let emit = i.col.rgb * (innerBand * emitStrength + 0.14 * isActive * podAccent);
+  let c = direct + amb + env + emit;
+
+  let ambShare = wcSat(wcLuma(amb + env) / max(wcLuma(c), 1e-5));
+  o.color = vec4f(wcFog(c, P), 1.0);
+  o.vel = vec4f(wcVel(i.cur, i.prv), 1.0, ambShare);
   return o;
 }
