@@ -74,7 +74,7 @@ const BLEND = {
   bloomUp: { color: { srcFactor: 'one', dstFactor: 'one', ...ADD }, alpha: { srcFactor: 'zero', dstFactor: 'one', ...ADD } },
   volUp: { color: { srcFactor: 'one', dstFactor: 'src-alpha', ...ADD }, alpha: { srcFactor: 'zero', dstFactor: 'one', ...ADD } },   // dst*T + inscatter
   aoApply: { color: { srcFactor: 'zero', dstFactor: 'src', ...ADD }, alpha: { srcFactor: 'zero', dstFactor: 'one', ...ADD } },       // dst * ao
-  particle: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', ...ADD }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', ...ADD } },
+  particle: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', ...ADD }, alpha: { srcFactor: 'zero', dstFactor: 'one', ...ADD } },
 };
 
 export class PostPipeline {

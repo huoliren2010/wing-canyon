@@ -181,13 +181,13 @@ export class FxEmitter {
             this._spawn(PARTICLE_KIND.SPRAY,
               wx + Math.cos(a) * rr + inx * this.rr(0, 6), wy + Math.sin(a) * rr + iny * this.rr(0, 6), wf.zBot + this.rr(-4, 22),
               inx * this.rr(1, 5) + this.rr(-1.5, 1.5), iny * this.rr(1, 5) + this.rr(-1.5, 1.5), this.rr(0.5, 4),
-              this.rr(2.2, 4.5), this.rr(8, 15), this.rr(3.2, 5.5), 0.5 * k + 0.12);
+              this.rr(0.18, 0.34), this.rr(0.30, 0.45), this.rr(1.6, 2.8), 0.14 * k + 0.04);
           }
           const nc = this._burst(10 * k, 'curtain', dt);
           for (let i = 0; i < nc; i++) {
             const a = this.rnd() * 6.2832, rr = this.rnd() * wf.radius * 0.8;
             this._spawn(PARTICLE_KIND.SPRAY, wx + Math.cos(a) * rr + inx * 1.5, wy + Math.sin(a) * rr + iny * 1.5, this.rr(wf.zBot, wf.zTop),
-              inx * this.rr(0.5, 2.5), iny * this.rr(0.5, 2.5), -this.rr(5, 12), this.rr(2.0, 3.5), this.rr(5, 9), this.rr(2.2, 3.6), 0.30 * k + 0.05);
+              inx * this.rr(0.5, 2.5), iny * this.rr(0.5, 2.5), -this.rr(5, 12), this.rr(0.14, 0.28), this.rr(0.24, 0.42), this.rr(1.2, 2.2), 0.10 * k + 0.03);
           }
         }
         const zIn = clamp(1 - Math.max(0, pos[2] - wf.zTop, wf.zBot - 20 - pos[2]) / 60, 0, 1);
@@ -202,7 +202,7 @@ export class FxEmitter {
         this._spawn(PARTICLE_KIND.SPRAY,
           pos[0] + this.rr(-110, 110), pos[1] + this.rr(-40, 150), pos[2] + this.rr(-45, 45),
           this.rr(-3, 3) + 3, this.rr(2, 7), this.rr(-0.8, 0.8),
-          this.rr(10, 20), this.rr(24, 40), this.rr(6, 10), 0.22 + 0.2 * clamp(nearDeck, 0, 1));
+          this.rr(0.20, 0.34), this.rr(0.32, 0.45), this.rr(2.6, 4.8), 0.06 + 0.06 * clamp(nearDeck, 0, 1));
       }
     }
 
@@ -231,14 +231,14 @@ export class FxEmitter {
         this._spawn(PARTICLE_KIND.DUST,
           pos[0] + wd[0] * wallProx + fx * along + this.rr(-0.4, 0.4), pos[1] + wd[1] * wallProx + fy * along + this.rr(-0.4, 0.4), pos[2] + wd[2] * wallProx + fz * along + this.rr(-1.8, 1.8),
           -wd[0] * this.rr(1, 5) + vel[0] * 0.10 + this.rr(-1.4, 1.4), -wd[1] * this.rr(1, 5) + vel[1] * 0.10 + this.rr(-1.4, 1.4), -wd[2] * this.rr(1, 5) + vel[2] * 0.10 + this.rr(-0.4, 2.2),
-          this.rr(0.04, 0.11), this.rr(0.06, 0.16), this.rr(0.7, 1.6), 0.55 + 0.3 * k);
+          this.rr(0.02, 0.05), this.rr(0.03, 0.07), this.rr(0.6, 1.3), 0.28 + 0.16 * k);
       }
       const np = this._burst(rate * 0.06, 'wallPuff', dt);
       for (let i = 0; i < np; i++) {
         this._spawn(PARTICLE_KIND.SPRAY,
           pos[0] + wd[0] * wallProx + fx * this.rr(-5, 3), pos[1] + wd[1] * wallProx + fy * this.rr(-5, 3), pos[2] + wd[2] * wallProx + this.rr(-1.5, 1.5),
           -wd[0] * this.rr(0.5, 2) + vel[0] * 0.05, -wd[1] * this.rr(0.5, 2) + vel[1] * 0.05, this.rr(0, 1.2),
-          this.rr(0.4, 0.8), this.rr(1.3, 2.4), this.rr(0.9, 1.7), 0.20 * k);
+          this.rr(0.12, 0.22), this.rr(0.24, 0.42), this.rr(0.8, 1.4), 0.12 * k);
       }
     }
 
@@ -252,12 +252,12 @@ export class FxEmitter {
         const r = this.rnd();
         this._spawn(PARTICLE_KIND.DEBRIS, cp[0] + this.rr(-0.6, 0.6), cp[1] + this.rr(-0.6, 0.6), cp[2] + this.rr(0, 0.8),
           vel[0] * 0.5 + Math.cos(th) * h * sp, vel[1] * 0.5 + Math.sin(th) * h * sp, Math.max(vel[2] * 0.3, 0) + up * sp + 2,
-          this.rr(0.05, 0.28) * (r > 0.92 ? 1.8 : 1), 0, this.rr(3.5, 6.5), 0.96, 2);
+          this.rr(0.02, 0.07) * (r > 0.92 ? 1.0 : 0.85), 0, this.rr(2.8, 5.2), 0.85, 2);
       }
       for (let i = 0; i < 90; i++) {
         this._spawn(PARTICLE_KIND.SPRAY, cp[0] + this.rr(-1, 1), cp[1] + this.rr(-1, 1), cp[2] + this.rr(0, 1.2),
           vel[0] * 0.25 + this.rr(-7, 7), vel[1] * 0.25 + this.rr(-7, 7), this.rr(0.5, 7),
-          this.rr(0.9, 1.8), this.rr(3.5, 6.5), this.rr(2.5, 4.8), 0.55);
+          this.rr(0.18, 0.32), this.rr(0.32, 0.45), this.rr(1.8, 3.4), 0.28);
       }
     }
     if (crashed) {
@@ -267,7 +267,7 @@ export class FxEmitter {
         for (let i = 0; i < nd; i++) {
           this._spawn(PARTICLE_KIND.SPRAY, pos[0] + this.rr(-2, 2), pos[1] + this.rr(-2, 2), pos[2] + this.rr(0, 1.5),
             vel[0] * 0.08 + this.rr(-2.5, 2.5), vel[1] * 0.08 + this.rr(-2.5, 2.5), this.rr(0.4, 3.5),
-            this.rr(0.8, 1.6), this.rr(2.6, 5.0), this.rr(2.0, 4.0), 0.40);
+            this.rr(0.16, 0.28), this.rr(0.28, 0.45), this.rr(1.6, 3.0), 0.22);
         }
       }
     }
@@ -290,18 +290,18 @@ export class FxEmitter {
       const h = Math.sqrt(1 - up * up);
       this._spawn(PARTICLE_KIND.DEBRIS, bp[0] + this.rr(-0.2, 0.2), bp[1] + this.rr(-0.2, 0.2), bp[2] + this.rr(0, 0.3),
         vel[0] * 0.15 + Math.cos(th) * h * v, vel[1] * 0.15 + Math.sin(th) * h * v, up * v + 1,
-        this.rr(0.04, 0.18), 0, this.rr(2.5, 5), 0.96, 2);
+        this.rr(0.02, 0.065), 0, this.rr(2.2, 4.2), 0.85, 2);
     }
     if (sp > 6) {
       this._spawn(PARTICLE_KIND.SPRAY, bp[0], bp[1], bp[2] + 0.3, vel[0] * 0.05 + this.rr(-1, 1), vel[1] * 0.05 + this.rr(-1, 1), this.rr(0.4, 2),
-        this.rr(0.5, 1.0), this.rr(1.8, 3.2), this.rr(1.5, 3), 0.30 + 0.004 * sp);
+        this.rr(0.16, 0.28), this.rr(0.28, 0.45), this.rr(1.2, 2.4), 0.16 + 0.002 * sp);
     }
   }
 
   _vortex(p, k) {
     this._spawn(PARTICLE_KIND.VORTEX, p[0] + this.rr(-0.06, 0.06), p[1] + this.rr(-0.06, 0.06), p[2] + this.rr(-0.06, 0.06),
       this.rr(-0.5, 0.5), this.rr(-0.5, 0.5), this.rr(-0.3, 0.7),
-      this.rr(0.05, 0.10), this.rr(0.45, 0.85), this.rr(1.1, 2.1), 0.60 * k + 0.1);
+      this.rr(0.03, 0.06), this.rr(0.14, 0.28), this.rr(0.65, 1.25), 0.22 * k + 0.04);
   }
 
   _initMotes(pos) {
@@ -310,7 +310,7 @@ export class FxEmitter {
       const j = this._spawn(PARTICLE_KIND.DUST,
         pos[0] + this.rr(-BOX[0], BOX[0]), pos[1] + this.rr(-BOX[1], BOX[1]), pos[2] + this.rr(-BOX[2], BOX[2]),
         this.rr(-0.6, 0.6), this.rr(-0.6, 0.6), this.rr(-0.25, 0.25),
-        this.rr(0.022, 0.055), this.rr(0.022, 0.055), 1e9, 0.8, 1);
+        this.rr(0.015, 0.035), this.rr(0.015, 0.035), 1e9, 0.35, 1);
       if (j >= 0) this.age[j] = 0;
     }
   }
@@ -421,7 +421,8 @@ export class FxEmitter {
       if (!this.alive[i]) continue;
       const dx = this.px[i] - cp[0], dy = this.py[i] - cp[1], dz = this.pz[i] - cp[2];
       const d2 = dx * dx + dy * dy + dz * dz;
-      const lim = this.kind[i] === 1 && this.size1[i] > 8 ? 600 : 360;
+      if (d2 < 3.24) continue;
+      const lim = 360;
       if (d2 > lim * lim) continue;
       // cheap rear-hemisphere cull (only when the camera is clearly travelling): keep anything within 25 m
       if (dirx && d2 > 625 && (dx * fx + dy * fy + dz * fz) < -0.35 * Math.sqrt(d2) - this.size1[i]) continue;

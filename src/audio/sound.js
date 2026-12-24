@@ -260,12 +260,12 @@ export class WingSound {
     limiter.attack.value = 0.002;
     limiter.release.value = 0.05;
 
-    this._mediaDest = ctx.createMediaStreamDestination();
+    try { this._mediaDest = ctx.createMediaStreamDestination?.() || null; } catch (_) { this._mediaDest = null; }
 
     masterGain.connect(glue);
     glue.connect(limiter);
     limiter.connect(ctx.destination);
-    limiter.connect(this._mediaDest);
+    if (this._mediaDest) limiter.connect(this._mediaDest);
 
     // Wind sub-bus (subject to canopy snatch & heavy-impact ducking)
     const windBus = ctx.createGain();
@@ -301,6 +301,29 @@ export class WingSound {
     flutterGain.gain.value = 0.0001;
     flutterFilter.connect(flutterGain);
     flutterGain.connect(windBus);
+
+    // 3b. Sub-bass ram-air membrane flutter under G-load
+    const flutterSubFilter = ctx.createBiquadFilter();
+    flutterSubFilter.type = 'bandpass';
+    flutterSubFilter.frequency.value = 92;
+    flutterSubFilter.Q.value = 1.6;
+    const flutterSubGain = ctx.createGain();
+    flutterSubGain.gain.value = 0.0001;
+    flutterSubFilter.connect(flutterSubGain);
+    flutterSubGain.connect(windBus);
+
+    // 3c. Low-altitude tree-crown / conifer foliage whoosh shimmer
+    const foliageFilter = ctx.createBiquadFilter();
+    foliageFilter.type = 'bandpass';
+    foliageFilter.frequency.value = 3400;
+    foliageFilter.Q.value = 0.72;
+    const foliageGain = ctx.createGain();
+    foliageGain.gain.value = 0.0001;
+    const foliagePanner = ctx.createStereoPanner();
+    foliagePanner.pan.value = 0.0;
+    foliageFilter.connect(foliageGain);
+    foliageGain.connect(foliagePanner);
+    foliagePanner.connect(masterGain);
 
     // 4. Proximity Granite Wall Comb-Filter & Slap-Back Reflection Chain
     //    delay = 2 * wallProx / 343 s -> creates unmistakable physical granite wall acoustic comb-filter!
@@ -338,6 +361,22 @@ export class WingSound {
     wallWhooshGain.connect(wallPanner);
     wallPanner.connect(masterGain);
 
+    // Secondary staggered gorge slap-back reflection (opposite wall bounce)
+    const wallDelay2 = ctx.createDelay(0.25);
+    wallDelay2.delayTime.value = 0.056;
+    const wallDamp2 = ctx.createBiquadFilter();
+    wallDamp2.type = 'lowpass';
+    wallDamp2.frequency.value = 2200;
+    const wallWetGain2 = ctx.createGain();
+    wallWetGain2.gain.value = 0.0001;
+    const wallPanner2 = ctx.createStereoPanner();
+    wallPanner2.pan.value = 0.0;
+    wallInput.connect(wallDelay2);
+    wallDelay2.connect(wallDamp2);
+    wallDamp2.connect(wallWetGain2);
+    wallWetGain2.connect(wallPanner2);
+    wallPanner2.connect(masterGain);
+
     // 5. Waterfall 3D Spatial Layer
     const wfFilter = ctx.createBiquadFilter();
     wfFilter.type = 'lowpass';
@@ -358,8 +397,10 @@ export class WingSound {
       masterGain, glue, limiter, windBus,
       windLowFilter, windLowGain,
       windTearFilter, windTearGain,
-      flutterFilter, flutterGain,
+      flutterFilter, flutterGain, flutterSubFilter, flutterSubGain,
+      foliageFilter, foliageGain, foliagePanner,
       wallWhooshFilter, wallWhooshGain, wallDelay, wallFeedback, wallDamp, wallWetGain, wallPanner,
+      wallDelay2, wallDamp2, wallWetGain2, wallPanner2,
       wfFilter, wfGain, wfPanner,
       canopyGain
     };
@@ -378,6 +419,13 @@ export class WingSound {
       lp.start(this.buffers.get(key) || this.fallback.getBuffer(key));
       this.loops.set(key, lp);
     }
+    // Tap existing wind_tear / suit_flutter buffers into secondary sub-flutter & foliage shimmer layers
+    const subLp = new EqualPowerLoop(ctx, flutterSubFilter, 0.38);
+    subLp.start(this.buffers.get('suit_flutter') || this.fallback.getBuffer('suit_flutter'));
+    this.loops.set('suit_flutter_sub', subLp);
+    const folLp = new EqualPowerLoop(ctx, foliageFilter, 0.35);
+    folLp.start(this.buffers.get('wind_tear') || this.fallback.getBuffer('wind_tear'));
+    this.loops.set('foliage_shimmer', folLp);
 
     this.ready = true;
     this.preload();
@@ -404,6 +452,12 @@ export class WingSound {
           this.buffers.set(key, decoded);
           if (this.loops.has(key)) {
             this.loops.get(key).setBuffer(decoded);
+          }
+          if (key === 'suit_flutter' && this.loops.has('suit_flutter_sub')) {
+            this.loops.get('suit_flutter_sub').setBuffer(decoded);
+          }
+          if (key === 'wind_tear' && this.loops.has('foliage_shimmer')) {
+            this.loops.get('foliage_shimmer').setBuffer(decoded);
           }
         } catch (_) {
           // Keep SynthFallback seamlessly active if offline or decode fails
@@ -459,7 +513,7 @@ export class WingSound {
   }
 
   triggerCanopyDeploy() {
-    if (!this.ctx) return;
+    if (!this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     this._playOneShot('canopy_snatch', { gain: 1.05, rate: 1.0, pan: 0.0 });
     // Canopy opening shock ducking (-10 dB on wind layers for 0.45s, smooth recovery)
@@ -547,9 +601,9 @@ export class WingSound {
 
     // 3. Ripstop nylon membrane flutter (aoa + gLoad + stall buffet tremor)
     const stallBuffet = smoothstep(0.28, 0.56, aoaAbs);
-    const gStress = clamp((Math.abs(gLoad) - 1.0) * 0.45, 0, 1.2);
+    const gStress = clamp((Math.abs(gLoad) - 1.0) * 0.52, 0, 1.4);
     const flutGain = clamp(
-      (0.03 + 0.34 * vNorm * vNorm * (0.35 + 0.65 * inflation) + 0.42 * stallBuffet + 0.25 * gStress)
+      (0.03 + 0.34 * vNorm * vNorm * (0.35 + 0.65 * inflation) + 0.42 * stallBuffet + 0.28 * gStress)
       * canopyAtten * crashAtten,
       0.0001,
       0.92
@@ -558,19 +612,46 @@ export class WingSound {
     this.nodes.flutterFilter.frequency.setTargetAtTime(1250 + 1650 * vNorm + 900 * stallBuffet, now, 0.05);
     this.loops.get('suit_flutter').setRate(0.85 + 0.45 * vNorm + 0.30 * stallBuffet);
 
-    // 4. Proximity Granite Wall Comb-Filter & Slap-Back Doppler (active when wallProx < 14 m!)
-    const prox = smoothstep(14.0, 1.2, wallProx) * crashAtten;
-    const roundTripDelay = clamp((2.0 * Math.max(0.45, wallProx)) / SOUND_SPEED, 0.0026, 0.085);
+    // Deeper sub-bass ram-air membrane pulse under G-load
+    const gSub = smoothstep(1.15, 3.0, Math.abs(gLoad));
+    const subGain = clamp((0.02 + 0.42 * gSub + 0.22 * stallBuffet) * vNorm * canopyAtten * crashAtten, 0.0001, 0.72);
+    this.nodes.flutterSubGain.gain.setTargetAtTime(subGain, now, 0.045);
+    this.nodes.flutterSubFilter.frequency.setTargetAtTime(68 + 62 * gSub + 34 * vNorm, now, 0.05);
+    this.loops.get('suit_flutter_sub')?.setRate(0.62 + 0.26 * vNorm + 0.18 * gSub);
+
+    // 4. Proximity Granite Wall Comb-Filter & Dual-Tap Gorge Slap-Back (1.5m..14m)
+    const prox = smoothstep(14.0, 1.5, wallProx) * crashAtten;
+    const roundTripDelay = clamp((2.0 * Math.max(0.45, wallProx)) / SOUND_SPEED, 0.0026, 0.088);
     const wallSide = simState.wallSide ?? (simState.u !== undefined ? Math.sign(simState.u) : 0);
     const wallPan = clamp(wallSide * (0.35 + 0.58 * prox), -0.95, 0.95);
 
     this.nodes.wallDelay.delayTime.setTargetAtTime(roundTripDelay, now, 0.025);
-    this.nodes.wallFeedback.gain.setTargetAtTime(prox * 0.46, now, 0.035);
-    this.nodes.wallWetGain.gain.setTargetAtTime(Math.max(0.0001, prox * 0.68 * (0.4 + 0.6 * vNorm)), now, 0.03);
+    this.nodes.wallFeedback.gain.setTargetAtTime(prox * 0.48, now, 0.035);
+    this.nodes.wallWetGain.gain.setTargetAtTime(Math.max(0.0001, prox * 0.70 * (0.4 + 0.6 * vNorm)), now, 0.03);
     this.nodes.wallWhooshGain.gain.setTargetAtTime(Math.max(0.0001, prox * prox * 0.85 * clamp(vNorm, 0.2, 1.4)), now, 0.03);
     this.nodes.wallWhooshFilter.frequency.setTargetAtTime(520 + 2600 * prox + 900 * vNorm, now, 0.035);
     this.nodes.wallPanner.pan.setTargetAtTime(wallPan, now, 0.04);
     this.loops.get('wall_whoosh').setRate(0.90 + 0.45 * vNorm + 0.25 * prox);
+
+    // Secondary staggered opposite-wall slapback reflection
+    this.nodes.wallDelay2.delayTime.setTargetAtTime(clamp(roundTripDelay * 1.62 + 0.008, 0.008, 0.145), now, 0.03);
+    this.nodes.wallWetGain2.gain.setTargetAtTime(Math.max(0.0001, prox * 0.36 * (0.35 + 0.65 * vNorm)), now, 0.04);
+    this.nodes.wallPanner2.pan.setTargetAtTime(-wallPan * 0.55, now, 0.05);
+
+    // 4b. Tree-crown / foliage whoosh shimmer on low-altitude proximity (< 24m AGL or tight wall ledge)
+    const pNow = simState.pos || simState.position;
+    let agl = Number.isFinite(simState.agl) ? simState.agl : wallProx;
+    if (pNow && this.track?.rawTerrainZ) {
+      const gz = this.track.rawTerrainZ(pNow[0], pNow[1]).z;
+      if (Number.isFinite(gz)) agl = Math.min(agl, Math.max(0, pNow[2] - gz));
+    }
+    const folProx = smoothstep(24.0, 2.5, agl) * crashAtten;
+    const folShimmer = 0.72 + 0.28 * Math.sin(this._simTime * 19.3) * Math.sin(this._simTime * 7.1 + 1.4);
+    const folGain = clamp(folProx * folProx * 0.42 * vNorm * folShimmer * canopyAtten, 0.0001, 0.52);
+    this.nodes.foliageGain.gain.setTargetAtTime(folGain, now, 0.03);
+    this.nodes.foliageFilter.frequency.setTargetAtTime(2600 + 2200 * folProx + 800 * vNorm, now, 0.04);
+    this.nodes.foliagePanner.pan.setTargetAtTime(clamp(wallSide * 0.32 * folProx, -0.7, 0.7), now, 0.04);
+    this.loops.get('foliage_shimmer')?.setRate(1.18 + 0.55 * vNorm + 0.22 * folProx);
 
     // 5. Canopy flight loop crossfade
     const canVol = clamp(smoothstep(0.18, 0.85, canopyFrac) * (0.45 + 0.35 * clamp(airspeed / 18, 0, 1.2)), 0.0001, 0.72);

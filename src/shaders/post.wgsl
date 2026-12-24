@@ -53,6 +53,7 @@ fn ign(p: vec2f, f: f32) -> f32 {
   return fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
 }
 fn isPilot(tag: f32) -> bool { return abs(tag - 0.985) < 0.004; }   // VEL_TAG.PILOT
+fn isFoliage(tag: f32) -> bool { return abs(tag - 0.970) < 0.006; } // VEL_TAG.SPRAY (3D pines/firs/shrubs/spray)
 
 fn projAB() -> vec2f {
   let c0 = F.vpNoJitter * vec4f(F.camPos.xyz, 1.0);
@@ -190,35 +191,48 @@ fn depthEnc(d: f32) -> f32 { return clamp(log2(min(d, 4000.0) + 1.0) / 12.0, 0.0
   let mean = m1 / 9.0;
   let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3f(0.0)));
 
-  let vel = textureLoad(tVel, closest, 0);
+  let velNearest = textureLoad(tVel, closest, 0);
+  let velCenter = textureLoad(tVel, px, 0);
+  let fol = isFoliage(velNearest.z);
+  let vel = select(velNearest, velCenter, !fol && !isPilot(velNearest.z) && length(velNearest.xy * dimsF) > 12.0);
   let prevUV = uv - vel.xy;
   let inside = prevUV.x > 0.0 && prevUV.x < 1.0 && prevUV.y > 0.0 && prevUV.y < 1.0;
   let hpx = clamp(vec2i(floor(prevUV * dimsF)), vec2i(0), dims - vec2i(1));
   let packed = textureLoad(tHist, hpx, 0).a * 4.0;
   let lvlPrev = floor(packed);
   let ldPrev = packed - lvlPrev;
-  let ldCur = depthEnc(dmin);
+  // For alpha-cutout foliage (0.97), stabilize sky/rock peeking through needle gaps
+  // by checking history against the nearest foreground crown depth with wider tolerance.
+  let dCheck = select(linD(textureLoad(tDepth, px, 0), ab), dmin, fol || isPilot(velNearest.z));
+  let ldCur = depthEnc(dCheck);
+  let ldOut = depthEnc(dmin);
   let travel = length(F.camPos.xyz - F.camPosPrev.xyz);
-  let tol = 0.010 + 1.5 * log2(1.0 + travel / (dmin + 1.0)) / 12.0;
+  let baseTol = 0.012 + 1.5 * log2(1.0 + travel / (dmin + 1.0)) / 12.0;
+  let tol = select(baseTol, baseTol * 2.4 + 0.032, fol);
   let disocc = !inside || abs(ldCur - ldPrev) > tol;
 
   let histRGB = cat(clamp(prevUV, vec2f(0.0), vec2f(1.0)), dimsF);
-  let gamma = mix(0.85, 1.35, clamp(lvlPrev / 3.0, 0.0, 1.0));
+  let vpx = length(vel.xy * dimsF);
+  let quickL = clamp(vpx / 12.0, 0.0, 1.0);
+  let gamma = select(mix(0.88, 1.35, clamp(lvlPrev / 3.0, 0.0, 1.0)), mix(1.22, 0.88, quickL), fol);
   let histY = clipBox(rgb2ycc(tmap(histRGB)), mean - gamma * sigma, mean + gamma * sigma);
 
   var ramp = array<f32, 4>(0.5, 0.3, 0.18, 0.0);
-  let vpx = length(vel.xy * dimsF);
-  let base = 0.09 + clamp(vpx / 16.0, 0.0, 1.0) * 0.12;
-  var alpha = max(base, ramp[u32(clamp(lvlPrev, 0.0, 3.0))]);
-  if (disocc) { alpha = 1.0; }
-  // Lottes-style luminance weighting: bright fireflies / shimmer do not leak through history
+  // Foliage ramps fresh-frame weight 0.10 -> 0.32 at high pixel velocity so rushing crowns stay crisp
+  let baseFol = mix(0.10, 0.32, quickL);
+  let baseStd = 0.09 + clamp(vpx / 16.0, 0.0, 1.0) * 0.12;
+  let base = select(baseStd, baseFol, fol);
+  var alpha = max(base, select(ramp[u32(clamp(lvlPrev, 0.0, 3.0))], ramp[u32(clamp(lvlPrev, 0.0, 3.0))] * 0.45, fol));
+  if (!inside) { alpha = 1.0; }
+  else if (disocc) { alpha = select(1.0, max(0.32, baseFol), fol); }
+  // Lottes-style luminance weighting: bright sky-through-needle fireflies do not sparkle
   let wc = alpha / (1.0 + curY.x);
   let wh = (1.0 - alpha) / (1.0 + histY.x);
   let b = wc / max(wc + wh, 1e-5);
   let outY = mix(histY, curY, b);
   let col = ycc2rgb(outY);
-  let newLvl = select(min(lvlPrev + 1.0, 3.0), 0.0, disocc);
-  return vec4f(max(itmap(col), vec3f(0.0)), (newLvl + ldCur) * 0.25);
+  let newLvl = select(min(lvlPrev + 1.0, 3.0), select(0.0, 1.0, fol && inside), disocc);
+  return vec4f(max(itmap(col), vec3f(0.0)), (newLvl + ldOut) * 0.25);
 }
 
 // --------------------------------------------------- Pass 2: 16x16 tile max velocity
@@ -381,13 +395,14 @@ fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
     for (var i = 0; i < 7; i = i + 1) {
       let u = (f32(i) + 0.5) / 7.0;
       let v = 0.06 + 0.88 * (f32(j) + 0.5) / 5.0;
-      let w = exp(-(u - 0.5) * (u - 0.5) / 0.10) * exp(-(v - 0.60) * (v - 0.60) / 0.16);
+      let skySuppress = mix(0.20, 1.0, smoothstep(0.14, 0.52, v));
+      let w = (0.25 + smoothstep(0.75, 0.10, length(vec2f(u - 0.5, v - 0.64)))) * skySuppress;
       let c = vec2f(u, v);
       var l = luma(textureSampleLevel(tSrc, sampL, c + vec2f(-0.032, -0.05), 0.0).rgb);
       l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(0.032, -0.05), 0.0).rgb);
       l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(-0.032, 0.05), 0.0).rgb);
       l = l + luma(textureSampleLevel(tSrc, sampL, c + vec2f(0.032, 0.05), 0.0).rgb);
-      l = clamp(l * 0.25, 1e-4, 24.0);
+      l = clamp(l * 0.25, 1e-4, 10.0);
       sumL = sumL + w * log(l);
       sumW = sumW + w;
     }
@@ -477,9 +492,12 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   // --- exposure
   let ad = textureLoad(tAdapt, vec2i(0), 0);
   let avgL = exp(ad.r);
-  let gloom = mix(0.3333, 0.0, smoothstep(0.05, 0.5, avgL));         // +1/3 EV in gorge gloom
+  let probeLuma = F.probesPilot[3].w;
+  let probeGloom = select(0.0, 0.35 * smoothstep(0.12, 0.04, probeLuma), probeLuma > 1e-5);
+  let meterGloom = mix(0.35, 0.0, smoothstep(0.06, 0.55, avgL));     // +0.35 stop lift in gorge shadow
+  let gloom = max(probeGloom, meterGloom);
   let gain = select(1.0, F.camPos.w, F.camPos.w > 0.01);
-  let expo = clamp(0.18 / avgL * exp2(gloom) * gain, 0.004, 64.0);
+  let expo = clamp(0.19 / avgL * exp2(gloom) * gain, 0.005, 64.0);
   let openS = ad.g;
   let nearS = ad.b;
 
@@ -539,13 +557,21 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
     let r = length(pa);
     let roll = atan2(F.camRight.z, F.camUp.z);
     let th = atan2(pa.y, pa.x) + roll;
+    // Irregular multi-length diffraction rays (low-sun calibration) peaking on partial occlusion
+    let ak = round((th + 0.31) * 2.5464791);
+    let da = th + 0.31 - ak / 2.5464791;
+    let hr = fract(sin((ak + 7.0) * 12.9898) * 43758.5453);
+    let rayLen = mix(0.11, 0.30, hr * hr) * (1.0 + 0.25 * sin(th * 2.0 + 1.0));
+    let sharpRay = exp(-pow(r * sin(da) / (0.0020 + 0.0034 * exp(-r * 28.0)), 2.0)) * pow(max(1.0 - r / rayLen, 0.0), 1.55);
     let cs3 = abs(cos(3.0 * th));
-    let spike = pow(cs3, 64.0) * 0.8 + pow(cs3, 8.0) * 0.12;
+    let spike = pow(cs3, 56.0) * 0.55 + sharpRay * 1.15;
     let peak = 4.0 * openS * (1.0 - openS);
-    let starAmp = 0.18 * openS + 1.7 * peak;
-    let star = spike * 0.05 / (r + 0.010) * exp(-r * 3.5);
-    let halo = exp(-r * 3.2) * 0.05 * nearS * (1.0 - 0.5 * openS) + exp(-r * 16.0) * 0.20 * peak;
-    let sc = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
+    let vz = pow(max(openS, 0.0), 0.92);
+    let starAmp = 0.20 * vz + 2.35 * peak;
+    let star = spike * 0.055 / (r + 0.012) * exp(-r * 2.8);
+    let halo = exp(-r * 3.2) * 0.055 * nearS * (1.0 - 0.45 * openS) + exp(-r * 14.0) * 0.26 * peak;
+    let scRaw = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
+    let sc = mix(scRaw, vec3f(1.0), 0.48);
     col = col + sc * (star * starAmp + halo) * sunLit;
   }
 
@@ -597,22 +623,43 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   let soil = clamp(F.sunE.w, 0.0, 1.0);
   col = mix(col, col * vec3f(0.74, 0.64, 0.52), soil * 0.45 * smoothstep(0.3, 1.0, r2));
 
-  // --- 3-zone spatial white balance: sunlit near rock / sky-lit gorge shadow / distant fjord haze
-  let farW = smoothstep(150.0, 700.0, dC);
+  // --- local surround tone lifting: lift backlit gorge walls, pines & pilot without washing out sky
+  let surL = max(luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo, 0.012);
   let skyM = smoothstep(SKY_D * 0.8, SKY_D, dC);
+  let liftPow = mix(0.10, 0.17, sunFront * sunLit) * (1.0 - skyM);
+  let surroundLift = clamp(pow(surL / 0.24, -liftPow), 0.90, 1.42);
+  col = col * mix(1.0, surroundLift, smoothstep(0.65, 0.04, surL));
+
+  // --- 3-zone film white balance: warm sunlit granite / lifted neutral gorge shadow / cool distant fjord air
+  let farW = smoothstep(140.0, 780.0, dC);
   let nearW = 1.0 - farW;
   let amb = clamp(vC.w, 0.0, 1.0);
-  let sunW = nearW * (1.0 - smoothstep(0.35, 0.80, amb));
+  let sunW = nearW * (1.0 - smoothstep(0.32, 0.78, amb));
   let shdW = nearW - sunW;
-  var g = sunW * vec3f(1.020, 0.995, 0.955) + shdW * vec3f(1.070, 1.000, 0.920) + farW * vec3f(0.970, 1.000, 1.045);
+  var g = sunW * vec3f(1.028, 0.996, 0.945) + shdW * vec3f(1.058, 1.005, 0.935) + farW * vec3f(0.915, 0.998, 1.125);
   g = mix(g, vec3f(1.0), skyM);
   col = col * g * (luma(col) / max(luma(col * g), 1e-4));
+  // Subtle warm lift in shaded near rock so gneiss walls & green-gold pines read vividly
+  col = col * (1.0 + 0.08 * shdW);
 
-  // --- ACES + peak recovery, grain, OETF
-  var o = oetf(toneMap(col));
+  // Subtle lens vignette + film toe contrast (low-sun look)
+  col = col * (1.0 - 0.16 * pow(clamp(r2, 0.0, 1.2), 1.3));
+  {
+    let lc = vec3f(max(luma(col), 1e-4));
+    col = col * pow(min(mix(col, lc, 0.62) / 0.36, vec3f(1.0)), vec3f(mix(0.16, 0.12, openS)));
+  }
+
+  // --- ACES + peak recovery + pure Nordic sky-blue chroma balance + fine 35mm grain + OETF
+  var mapped = toneMap(col * 1.05);
+  let ym = luma(mapped);
+  let co = clamp((mapped.b - mapped.r) / (mapped.b + 0.001), 0.0, 1.0);
+  let wb = (skyM + 0.35 * (1.0 - skyM) * farW) * smoothstep(0.03, 0.24, co);
+  mapped = max(vec3f(ym) + (mapped - ym) * mix(0.86, 1.10, smoothstep(0.005, 0.12, ym)) * mix(1.0, 0.80, smoothstep(0.62, 0.97, ym)) * (1.0 + 0.30 * wb), vec3f(0.0));
+  mapped = mapped * vec3f(1.0 - co * (0.08 * farW + 0.18 * wb), 1.0 + 0.015 * co * farW, 1.0);
+  var o = oetf(mapped);
   let lum = luma(o);
   let n = ign(in.pos.xy, F.time.w) + ign(in.pos.yx * 1.37 + vec2f(41.0, 7.0), F.time.w + 31.0) - 1.0;
-  let gw = 0.35 + 1.4 * lum * (1.0 - lum);
-  o = o + vec3f(n * 0.020 * gw);
+  let gw = 0.32 + 1.0 * (1.0 - 0.55 * lum) * sqrt(lum + 0.02);
+  o = o + vec3f(n * 0.013 * gw);
   return vec4f(clamp(o, vec3f(0.0), vec3f(1.0)), 1.0);
 }
