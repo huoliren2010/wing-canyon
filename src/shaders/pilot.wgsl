@@ -1,13 +1,13 @@
 // =============================================================================
-// Wing Canyon — pilot.wgsl   [owner: feat/render-shaders]   (common.wgsl prepended)
-// Player pilot (PD.info.x = 0) and rival Soren (PD.info.x = 1, ember-red /
-// charcoal expedition suit). Vertex buffers come straight from skin.wgsl:
-//   slot 0 posOut (local pos, soil)   slot 1 nrmOut (local normal, concavity)
-//   slot 2 prtOut (prev local pos, partId)   slot 3 rest (bind pos, partId)
-// Entry points: vsPilotShadow (shPilot depth), vsPilot + fsPilot (HDR + velocity,
-// vel.z = 0.985 VEL_TAG.PILOT so camera motion blur keeps the pilot sharp).
-// Parts: 0 suit body, 1 arm wing, 2 leg wing, 3 carbon helmet, 4 smoked visor,
-//        5 gloves/boots, 6 harness/container, 7 canopy (hidden at deploy <= 0.001)
+// Wing Canyon (风峡翼装) — pilot.wgsl   [owner: feat/v2-six-layer-renderer]
+// Photorealistic high-altitude Squirrel / Red-Bull expedition wingsuit:
+//   * Matte charcoal-graphite ballistic ripstop body & trailing wing panels
+//   * Deep burnt-amber / signal-vermilion ram-air leading-edge cells & shoulder gussets
+//   * High-frequency ripstop diamond weave normal + aero-tension micro-creases
+//   * Double-stitched seam channels (bump relief + recessed seam AO)
+//   * Jimenez multiscatter fabric sheen + 3 mm backlit grazing fabric outline fire
+//   * Backlit ripstop ram-air membrane translucency
+//   * Curved dark-iridium carbon helmet visor with view-angle iridescent Fresnel
 // =============================================================================
 
 struct PilotDraw {
@@ -96,33 +96,67 @@ struct PMat {
   trans: vec3f,
   cavity: f32,
   T: vec3f,
+  hgt: f32,
 };
 
-// ripstop grid (period = 1/freq m): (tangent slope, bitangent slope, thread mask)
-fn wcRip(uv: vec2f, freq: f32, foot: f32) -> vec3f {
-  let g = uv * freq;
-  let f = abs(fract(g) - vec2f(0.5)) * 2.0;
-  let fade = 1.0 - smoothstep(0.25 / freq, 0.9 / freq, foot);
+// High-frequency ripstop diamond + orthogonal reinforcement weave
+fn wcRipDiamond(uv: vec2f, freq: f32, foot: f32) -> vec3f {
+  let fade = 1.0 - smoothstep(0.22 / freq, 0.95 / freq, foot);
+  if (fade <= 0.001) { return vec3f(0.0); }
+  // 45-degree rotated diamond grid
+  let ruv = vec2f(uv.x + uv.y, uv.x - uv.y) * (freq * 0.7071);
+  let g = fract(ruv);
+  let f = abs(g - vec2f(0.5)) * 2.0;
   let lx = smoothstep(0.80, 0.97, f.x);
   let ly = smoothstep(0.80, 0.97, f.y);
-  let sx = sign(fract(g.x) - 0.5);
-  let sy = sign(fract(g.y) - 0.5);
-  return vec3f(sx * lx * 0.22 * fade, sy * ly * 0.22 * fade, max(lx, ly) * fade);
+  let sx = sign(g.x - 0.5);
+  let sy = sign(g.y - 0.5);
+  // Subtle micro yarn slub between reinforcement threads
+  let slub = (wcVn2(uv * freq * 3.1) - 0.5) * 0.14;
+  let dx = (sx * lx + sy * ly) * 0.18 + slub;
+  let dy = (sx * lx - sy * ly) * 0.18 - slub;
+  return vec3f(dx * fade, dy * fade, max(lx, ly) * fade);
 }
-// wing cells: x bulge slope, y double-stitch seam mask, z cell index, w rib valley
+
+// Wing cells: x bulge slope, y double-stitch seam mask, z cell index, w rib valley
 fn wcCells(span: f32, pitch: f32, chord: f32, foot: f32) -> vec4f {
   let c = span / pitch;
   let fc = fract(c);
   let slope = cos(fc * WC_PI);
   let d = min(fc, 1.0 - fc) * pitch;
-  let w = 0.0007;
-  let st1 = 1.0 - smoothstep(w * 0.5, w, abs(d - 0.003));
-  let st2 = 1.0 - smoothstep(w * 0.5, w, abs(d - 0.0065));
-  let dash = step(fract(chord * 260.0), 0.62);
-  let seamFade = 1.0 - smoothstep(0.0012, 0.004, foot);
-  let valley = 1.0 - smoothstep(0.0, 0.012, d);
+  let w = 0.00075;
+  let st1 = 1.0 - smoothstep(w * 0.45, w, abs(d - 0.0032));
+  let st2 = 1.0 - smoothstep(w * 0.45, w, abs(d - 0.0068));
+  let dash = step(fract(chord * 260.0), 0.64);
+  let seamFade = 1.0 - smoothstep(0.0012, 0.0045, foot);
+  let valley = 1.0 - smoothstep(0.0, 0.013, d);
   return vec4f(slope, max(st1, st2) * dash * seamFade, floor(c), valley);
 }
+
+// Screen-space bump perturbation from relief height (metres)
+fn wcBump(P: vec3f, N: vec3f, h: f32) -> vec3f {
+  let a = dpdx(P);
+  let b = dpdy(P);
+  let r1 = cross(b, N);
+  let r2 = cross(N, a);
+  let d = dot(a, r1);
+  let g = sign(d) * (dpdx(h) * r1 + dpdy(h) * r2);
+  return normalize(abs(d) * N - g + N * 1e-10);
+}
+
+// Aero-tension micro-creases across inflated nylon panels
+fn wcFabricCreases(q: vec3f, infl: f32, foot: f32) -> vec2f {
+  let vis = 1.0 - smoothstep(0.004, 0.022, foot);
+  if (vis <= 0.001) { return vec2f(0.0); }
+  let u = abs(q.x) * 18.0 + q.y * 9.0 + 1.4 * wcFb2(q.xy * 6.5);
+  let w1 = sin(u * 2.3 + wcVn2(q.xy * 11.0) * 2.2);
+  let w2 = sin(q.y * 34.0 - abs(q.x) * 14.0 + wcVn2(q.yx * 14.0) * 1.8);
+  let damp = mix(1.0, 0.45, infl);
+  let h = (w1 * 0.62 + w2 * 0.38) * 0.0014 * damp * vis;
+  let valley = wcSat(-(w1 * 0.62 + w2 * 0.38)) * 0.32 * damp * vis;
+  return vec2f(h, valley);
+}
+
 fn wcCharlie(rough: f32, nh: f32) -> f32 {
   let a = max(rough * rough, 0.02);
   let inv = 1.0 / a;
@@ -159,7 +193,8 @@ fn fsPilot(i: POut) -> FO {
   let rival = wcIsRival();
   let part = u32(i.part + 0.5);
   let P = i.P;
-  let V = normalize(F.camPos.xyz - P);
+  let dist = length(F.camPos.xyz - P);
+  let V = (F.camPos.xyz - P) / max(dist, 1e-4);
   let L = F.sunDir.xyz;
   var Ng = normalize(i.N);
   let membrane = part == 1u || part == 2u || part == 7u;
@@ -169,16 +204,18 @@ fn fsPilot(i: POut) -> FO {
   let topSide = i.misc.z >= 0.0;
   let infl = select(F.flight.w, PD.tint.x, PD.tint.x >= 0.0 && rival);
 
-  // palettes (player: cobalt / graphite / signal orange; rival: ember red / charcoal)
-  let cBody = select(vec3f(0.040, 0.046, 0.058), vec3f(0.030, 0.029, 0.031), rival);
-  let cWing = select(vec3f(0.030, 0.105, 0.340), vec3f(0.600, 0.060, 0.022), rival);
-  let cAccent = select(vec3f(0.880, 0.300, 0.035), vec3f(0.028, 0.028, 0.030), rival);
-  let cTrim = select(vec3f(0.74, 0.72, 0.66), vec3f(0.66, 0.66, 0.64), rival);
+  // Photorealistic high-altitude Squirrel / Red-Bull expedition palettes:
+  // Player: matte charcoal-graphite ripstop + deep burnt-amber / signal-vermilion leading-edge cells
+  // Rival Soren: obsidian-slate ripstop + Arctic deep-crimson leading edge & titanium piping
+  let cCharcoal = select(vec3f(0.032, 0.035, 0.040), vec3f(0.025, 0.027, 0.031), rival);
+  let cGraphite = select(vec3f(0.052, 0.056, 0.064), vec3f(0.040, 0.043, 0.049), rival);
+  let cEmber = select(vec3f(0.560, 0.115, 0.020), vec3f(0.460, 0.042, 0.026), rival);
+  let cPiping = select(vec3f(0.72, 0.68, 0.60), vec3f(0.62, 0.65, 0.70), rival);
 
   var m: PMat;
-  m.alb = cBody;
-  m.rough = 0.6;
-  m.f0 = vec3f(0.04);
+  m.alb = cCharcoal;
+  m.rough = 0.64;
+  m.f0 = vec3f(0.035);
   m.coat = 0.0;
   m.N = Ng;
   m.aniso = 0.0;
@@ -187,103 +224,127 @@ fn fsPilot(i: POut) -> FO {
   m.trans = vec3f(0.0);
   m.cavity = 1.0;
   m.T = Tg;
+  m.hgt = 0.0;
 
   if (part == 1u || part == 2u) {
-    // ---- ripstop wing cells
-    let pitch = select(0.105, 0.09, part == 2u);
+    // ---- Ram-air wing panels: charcoal-graphite trailing cells + ember leading-edge cells
+    let pitch = select(0.105, 0.090, part == 2u);
     let cell = wcCells(abs(q.x), pitch, q.y, foot);
     let sgn = select(-1.0, 1.0, q.x >= 0.0);
-    var n = normalize(Ng + Tg * (cell.x * 0.32 * infl * sgn));
-    let rip = wcRip(q.xy, 200.0, foot);
+    var n = normalize(Ng + Tg * (cell.x * 0.34 * infl * sgn));
+    let rip = wcRipDiamond(q.xy, 210.0, foot);
+    let cr = wcFabricCreases(q, infl, foot);
     n = normalize(n + Tg * rip.x + Bg * rip.y);
-    let idx = u32(abs(cell.z));
-    var base = cWing;
-    if (idx % 5u == 3u) { base = cAccent; }
-    if (rival && idx % 7u == 2u) { base = cTrim * 0.8; }
-    if (!topSide) { base = mix(base, cBody, 0.55); }
-    base = base * (1.0 - 0.10 * rip.z) * (1.0 - 0.35 * cell.w * infl);
-    m.alb = mix(base, vec3f(0.55, 0.55, 0.52), cell.y * 0.7);
-    m.rough = 0.46 + 0.1 * rip.z;
-    m.sheen = mix(base, vec3f(1.0), 0.35) * 0.55;
-    m.aniso = 0.6;
-    m.trans = pow(max(base, vec3f(0.0)), vec3f(0.55)) * 0.65;
+
+    // Leading-edge ember band along wing front chord (arm wing y > 0.24 - 0.18*|x|, leg wing front collar)
+    let leLine = select(q.y - (0.28 - 0.16 * abs(q.x)), q.y + 0.24, part == 2u);
+    let isLeading = smoothstep(-0.012, 0.012, leLine);
+    let pipeMask = 1.0 - smoothstep(0.002, 0.0085, abs(leLine));
+    let weaveTon = 0.92 + 0.16 * wcFb2(q.xy * 11.0);
+    var base = mix(cGraphite, cEmber, isLeading) * weaveTon;
+    if (!topSide) { base = mix(base, cCharcoal, 0.60); }
+    base = mix(base, cPiping, pipeMask * 0.85);
+    base = base * (1.0 - 0.11 * rip.z) * (1.0 - 0.34 * cell.w * infl) * (1.0 - 0.22 * cr.y);
+
+    m.alb = mix(base, vec3f(0.46, 0.44, 0.40), cell.y * 0.65);
+    m.rough = mix(0.56, 0.48, isLeading) + 0.10 * rip.z;
+    m.sheen = mix(vec3f(0.055, 0.058, 0.064), vec3f(0.28, 0.095, 0.042), isLeading);
+    m.aniso = 0.55;
+    // Pressurized single-layer nylon translucency (stronger in ember leading cells, blocked at internal ribs)
+    let ribBlock = 1.0 - 0.72 * cell.w;
+    m.trans = mix(vec3f(0.08, 0.085, 0.095), vec3f(0.72, 0.22, 0.045), isLeading) * ribBlock * 0.82;
     m.fuzz = 1.0;
-    m.cavity = 1.0 - 0.45 * cell.w * infl;
-    // air-inlet lips: concave folds darken, convex lips catch light
-    m.cavity *= 1.0 - 0.5 * smoothstep(0.15, 0.6, i.misc.y);
-    m.alb *= 1.0 + 0.25 * smoothstep(0.2, 0.6, -i.misc.y);
+    m.cavity = (1.0 - 0.48 * cell.w * infl) * (1.0 - 0.5 * smoothstep(0.15, 0.6, i.misc.y)) * (1.0 - 0.35 * cr.y);
+    m.hgt = cr.x - 0.0007 * cell.w - 0.00045 * cell.y + 0.00035 * pipeMask;
     m.N = n;
   } else if (part == 0u) {
-    // ---- suit body: cordura-like weave, panel seams, reflective trim
-    let rip = wcRip(q.xy + vec2f(q.z * 0.5, 0.0), 320.0, foot);
-    let seamD = abs(abs(q.x) - 0.11);
-    let seam = 1.0 - smoothstep(0.0, 0.004, seamD);
-    let trim = step(abs(abs(q.x) - 0.14), 0.008) * step(-0.05, q.y) * step(q.y, 0.55);
-    m.alb = mix(cBody * (1.0 - 0.08 * rip.z), cTrim, trim) * (1.0 - 0.3 * seam);
-    m.rough = mix(0.64, 0.35, trim);
-    m.sheen = vec3f(0.12) + cBody;
-    m.fuzz = 0.6;
-    m.N = normalize(Ng + Tg * rip.x + Bg * rip.y - Tg * seam * 0.2 * sign(q.x));
+    // ---- Suit body: matte ballistic cordura/ripstop charcoal + ember shoulder gussets + double-stitched seams
+    let rip = wcRipDiamond(q.xy + vec2f(q.z * 0.5, 0.0), 300.0, foot);
+    let cr = wcFabricCreases(q, infl * 0.6, foot);
+    let shoulderGusset = smoothstep(0.32, 0.38, q.y) * smoothstep(0.62, 0.56, q.y) * smoothstep(0.09, 0.13, abs(q.x));
+    let seamD = abs(abs(q.x) - 0.115);
+    let seam = 1.0 - smoothstep(0.0, 0.0045, seamD);
+    let stDash = step(fract(q.y * 240.0), 0.62) * (1.0 - smoothstep(0.0012, 0.0045, foot));
+    let stLine = max(1.0 - smoothstep(0.0004, 0.0010, abs(seamD - 0.003)), 1.0 - smoothstep(0.0004, 0.0010, abs(seamD - 0.006))) * stDash;
+    let trim = (1.0 - smoothstep(0.002, 0.0065, abs(abs(q.x) - 0.145))) * step(0.0, q.y) * step(q.y, 0.52);
+
+    var base = mix(cCharcoal, cEmber * 0.92, shoulderGusset) * (0.92 + 0.16 * wcFb2(q.xy * 9.0 + vec2f(q.z * 7.0)));
+    base = mix(base * (1.0 - 0.09 * rip.z), cPiping, trim * 0.78) * (1.0 - 0.32 * seam);
+    m.alb = mix(base, vec3f(0.42, 0.40, 0.36), stLine * 0.55);
+    m.rough = mix(0.72, 0.38, trim);
+    m.sheen = mix(vec3f(0.055, 0.058, 0.062), vec3f(0.24, 0.08, 0.035), shoulderGusset);
+    m.fuzz = 0.85;
+    m.cavity = 1.0 - 0.28 * seam - 0.25 * cr.y;
+    m.hgt = cr.x - 0.0008 * seam + 0.0003 * trim;
+    m.N = normalize(Ng + Tg * rip.x + Bg * rip.y - Tg * seam * 0.22 * sign(q.x));
   } else if (part == 3u) {
-    // ---- carbon full-face helmet: 2x2 twill under a clearcoat
-    let hp = q * 330.0;
+    // ---- Full-face aero carbon helmet: 2x2 twill carbon under deep satin clearcoat + ember pin-stripe
+    let hp = q * 340.0;
     let tw = fract((floor(hp.x + hp.z) + floor(hp.y)) * 0.25);
     let dirA = tw < 0.5;
     let fadeTw = 1.0 - smoothstep(0.0015, 0.006, foot);
-    m.alb = vec3f(0.018, 0.019, 0.021) * (1.0 + 0.35 * select(0.0, 1.0, dirA) * fadeTw);
-    m.rough = 0.3;
-    m.aniso = 0.75 * fadeTw;
+    let pin = (1.0 - smoothstep(0.002, 0.006, abs(abs(q.x) - 0.032))) * step(0.06, q.z);
+    var base = vec3f(0.015, 0.016, 0.018) * (1.0 + 0.38 * select(0.0, 1.0, dirA) * fadeTw);
+    base = mix(base, cEmber, pin * 0.92);
+    m.alb = base;
+    m.rough = 0.26;
+    m.aniso = 0.78 * fadeTw;
     m.T = select(Tg, Bg, dirA);
     m.coat = 1.0;
-    m.f0 = vec3f(0.045);
-    if (rival) { m.alb = mix(m.alb, vec3f(0.5, 0.05, 0.02), step(0.04, q.z - 0.06)); }
+    m.f0 = vec3f(0.048);
+    m.fuzz = 0.15;
   } else if (part == 4u) {
-    // ---- smoked visor: tinted polycarbonate, gasket, micro-scratches
-    let scr = smoothstep(0.82, 0.98, wcVn2(vec2f(q.x * 2600.0 + q.z * 900.0, q.y * 40.0))) * (1.0 - smoothstep(0.002, 0.01, foot));
+    // ---- Curved dark-iridium polycarbonate visor: sharp skyT/canyon reflection + view-angle iridescent tint
+    let scr = smoothstep(0.84, 0.98, wcVn2(vec2f(q.x * 2600.0 + q.z * 900.0, q.y * 40.0))) * (1.0 - smoothstep(0.002, 0.01, foot));
     let gasket = smoothstep(0.25, 0.6, i.misc.y);
-    m.alb = mix(vec3f(0.006, 0.006, 0.007), vec3f(0.012), gasket);
-    m.f0 = mix(vec3f(0.07, 0.066, 0.06), vec3f(0.04), gasket);
-    m.rough = mix(0.035 + 0.12 * scr, 0.7, gasket);
+    let nvVis = wcSat(dot(Ng, V));
+    // Dark smoky bronze-iridium at normal incidence -> sapphire-amber iridium sheen at grazing
+    let iridF0 = mix(vec3f(0.22, 0.14, 0.07), vec3f(0.10, 0.19, 0.28), pow(1.0 - nvVis, 1.8));
+    m.alb = mix(vec3f(0.004, 0.0045, 0.006), vec3f(0.012), gasket);
+    m.f0 = mix(iridF0, vec3f(0.04), gasket);
+    m.rough = mix(0.025 + 0.10 * scr, 0.72, gasket);
     m.coat = 1.0 - gasket;
   } else if (part == 5u) {
-    // ---- gloves / boots: leather and rubber grip
+    // ---- Gloves / boots: matte ballistic leather & rubber grip
     let grip = wcVn2(q.xy * 900.0) * (1.0 - smoothstep(0.001, 0.004, foot));
-    m.alb = vec3f(0.028, 0.027, 0.026) * (0.9 + 0.2 * grip);
-    m.rough = 0.55 + 0.2 * grip;
-    m.sheen = vec3f(0.06);
+    m.alb = vec3f(0.024, 0.024, 0.026) * (0.88 + 0.24 * grip);
+    m.rough = 0.58 + 0.20 * grip;
+    m.sheen = vec3f(0.045);
+    m.fuzz = 0.35;
   } else if (part == 6u) {
-    // ---- harness / container: cordura + grosgrain webbing
+    // ---- Harness / rig container: heavy cordura + grosgrain webbing + ember pull-handle accent
     let strap = step(abs(fract(q.x * 7.0 + 0.5) - 0.5), 0.18);
     let gros = (0.5 + 0.5 * sin(q.y * 2500.0)) * (1.0 - smoothstep(0.0008, 0.003, foot));
-    let web = select(vec3f(0.05, 0.05, 0.056), vec3f(0.09, 0.025, 0.012), rival);
-    m.alb = mix(vec3f(0.035, 0.036, 0.04), web, strap);
-    m.rough = mix(0.72, 0.5 + 0.1 * gros, strap);
-    m.sheen = vec3f(0.05);
+    let web = select(vec3f(0.042, 0.044, 0.048), vec3f(0.08, 0.024, 0.014), rival);
+    m.alb = mix(vec3f(0.030, 0.032, 0.036), web, strap);
+    m.rough = mix(0.76, 0.52 + 0.10 * gros, strap);
+    m.sheen = vec3f(0.045);
+    m.fuzz = 0.45;
   } else {
-    // ---- deployed canopy: zero-p ripstop cells, strongly backlit
+    // ---- Deployed ram-air canopy: alternating ember-vermilion & titanium-grey zero-p ripstop cells
     let cell = wcCells(q.x + 8.0, 0.48, q.y, foot);
     let idx = u32(abs(cell.z));
-    let ca = select(vec3f(0.92, 0.36, 0.04), vec3f(0.62, 0.05, 0.03), rival);
-    let cb = select(vec3f(0.82, 0.82, 0.78), vec3f(0.035, 0.035, 0.04), rival);
+    let ca = select(vec3f(0.76, 0.18, 0.025), vec3f(0.56, 0.045, 0.028), rival);
+    let cb = select(vec3f(0.68, 0.69, 0.67), vec3f(0.045, 0.048, 0.054), rival);
     let base = select(cb, ca, idx % 2u == 0u);
-    let rip = wcRip(q.xy, 160.0, foot);
+    let rip = wcRipDiamond(q.xy, 160.0, foot);
     let dep = smoothstep(0.3, 1.0, wcCanopyFrac());
     m.N = normalize(Ng + Tg * (cell.x * 0.35 * dep) + Tg * rip.x + Bg * rip.y);
-    m.alb = mix(base * (1.0 - 0.08 * rip.z), vec3f(0.55), cell.y * 0.6);
-    m.rough = 0.5;
-    m.sheen = base * 0.4;
-    m.trans = pow(max(base, vec3f(0.0)), vec3f(0.5)) * 0.85;
-    m.fuzz = 0.5;
-    m.cavity = 1.0 - 0.3 * cell.w;
+    m.alb = mix(base * (1.0 - 0.08 * rip.z), vec3f(0.50), cell.y * 0.6);
+    m.rough = 0.50;
+    m.sheen = base * 0.32;
+    m.trans = pow(max(base, vec3f(0.0)), vec3f(0.55)) * 0.88 * (1.0 - 0.65 * cell.w);
+    m.fuzz = 0.55;
+    m.cavity = 1.0 - 0.32 * cell.w;
   }
 
-  // ---- crash dirt / snow scuff streaks
+  // ---- Crash dirt / alpine snow scuff streaks
   let soilAmt = select(F.sunE.w, PD.info.z, rival);
   if (soilAmt > 0.01) {
     let streak = smoothstep(0.45, 0.8, wcVn2(vec2f(q.x * 9.0, q.y * 2.2)) * 0.7 + wcVn2(q.xy * 41.0) * 0.4);
     let amt = wcSat(i.misc.x * 1.5 + soilAmt * 0.25) * streak * soilAmt;
     let snowy = smoothstep(1050.0, 1200.0, P.z);
-    let dirt = mix(vec3f(0.15, 0.115, 0.08), vec3f(0.72, 0.74, 0.78), snowy);
+    let dirt = mix(vec3f(0.15, 0.12, 0.09), vec3f(0.74, 0.76, 0.80), snowy);
     m.alb = mix(m.alb, dirt, amt);
     m.rough = mix(m.rough, 0.92, amt);
     m.sheen *= 1.0 - amt;
@@ -291,59 +352,92 @@ fn fsPilot(i: POut) -> FO {
     m.trans *= 1.0 - amt;
   }
 
-  // ---- direct sun
+  // Apply micro-seam / crease bump normal
+  var N = m.N;
+  if (abs(m.hgt) > 1e-6) { N = wcBump(P, N, m.hgt); }
+  if (dot(N, V) < 0.02) { N = normalize(N + V * (0.02 - dot(N, V))); }
+
+  // ---- Direct sun + Jimenez multiscatter sheen
   var sh = shadowWorld(P, Ng, PD.info.w);
   if (!rival) { sh *= shadowPilot(P, Ng); }
   let sunC = F.sunE.rgb * sh;
-  let N = m.N;
-  let nl = wcSat(dot(N, L));
-  let nv = max(dot(N, V), 1e-4);
+  let nl = dot(N, L);
+  let nlSat = wcSat(nl);
+  let nv = max(dot(N, V), 0.02);
   let H = normalize(V + L);
   let nh = wcSat(dot(N, H));
   var specS = sunSpec(N, V, L, m.f0, m.rough);
   if (m.aniso > 0.0) {
     specS = mix(specS, wcAnisoSpec(N, m.T, V, L, m.f0, m.rough, 0.7), m.aniso * 0.6);
   }
-  let sheenS = m.sheen * wcCharlie(m.rough, nh) * wcAshikhmin(nl, nv) * nl;
-  var direct = sunC * (m.alb * WC_INV_PI * nl + specS + sheenS);
-  // backlit membrane translucency (low sun through single-layer cells)
-  let back = wcSat(dot(-N, L));
-  let glow = pow(wcSat(dot(-V, L)), 5.0);
-  direct += sunC * m.trans * WC_INV_PI * back * (0.45 + 1.6 * glow);
-  // 3 mm grazing fabric fuzz rim
-  let rim = pow(1.0 - nv, 4.0);
-  let backV = wcSat(dot(-V, L) * 0.5 + 0.5);
-  direct += sunC * rim * backV * backV * mix(m.alb, vec3f(1.0), 0.5) * 0.09 * m.fuzz;
-  // dual-layer clearcoat
-  let coatF = fres(vec3f(0.04), max(dot(Ng, V), 1e-4)).x * m.coat;
-  direct = direct * (1.0 - coatF) + sunC * sunSpec(Ng, V, L, vec3f(0.04), 0.035) * m.coat;
+  let sheenS = m.sheen * wcCharlie(m.rough, nh) * wcAshikhmin(nlSat, nv) * nlSat;
+  let wrapCloth = select(nlSat, pow(wcSat((nl + 0.08) / 1.08), 1.35) * 1.06, part <= 2u || part == 7u);
+  var direct = sunC * (m.alb * WC_INV_PI * wrapCloth + specS + sheenS);
 
-  // ---- soft light: probes + capsule occlusion + concavity AO
+  // Backlit ripstop membrane translucency when wings spread against low sun
+  if (wcLuma(m.trans) > 0.001) {
+    let back = wcSat(-nl * 0.85 + 0.15);
+    let glow = pow(wcSat(dot(-V, L)), 5.0);
+    direct += sunC * m.trans * WC_INV_PI * (0.42 * back + 1.85 * glow);
+  }
+
+  // Grazing backlit 3 mm fabric outline fire (low-sun RIDER silhouette rim glow)
+  let bk = pow(wcSat(0.5 - 0.5 * dot(V, L)), 2.0);
+  if (m.fuzz > 0.01 && bk * sh > 0.002) {
+    let gv = dot(Ng, V);
+    let gg = vec2f(dpdx(gv), dpdy(gv));
+    let gl = max(length(gg), 1e-4);
+    let ol = 0.5 * abs(gv) / gl;
+    let along = smoothstep(0.006, 0.030, gl);
+    let pxW = max(dist * F.camRight.w, 1e-5);
+    let lw = 0.0030 / pxW;
+    let ln = ol / clamp(lw, 1.6, 3.0);
+    let outlineFire = exp(-ln * ln) * min(lw * lw, 1.0) * clamp(lw, 1.0, 1.6) / 1.6 * along;
+    let edge = wcSat(1.0 - max(gv, nv * 0.82));
+    let lint = 0.62 + 0.76 * (wcVn2(vec2f((q.x + q.y) * 430.0, (q.z - q.y) * 390.0)) - 0.5) * smoothstep(0.004, 0.0015, pxW);
+    let fireTint = mix(vec3f(1.35, 1.08, 0.78), vec3f(1.85, 0.62, 0.24), smoothstep(0.08, 0.35, m.alb.r - m.alb.b));
+    direct += fireTint * sunC * (outlineFire * 0.85 + 0.032 * edge * edge * edge * edge) * lint * smoothstep(-0.48, 0.18, nl) * bk * bk * m.fuzz;
+  }
+
+  // Dual-layer clearcoat (carbon helmet & dark-iridium visor)
+  let coatF = fres(select(vec3f(0.045), m.f0, part == 4u), max(dot(Ng, V), 1e-4)) * m.coat;
+  direct = direct * (vec3f(1.0) - coatF) + sunC * sunSpec(Ng, V, L, select(vec3f(0.045), m.f0, part == 4u), select(0.04, 0.025, part == 4u)) * m.coat;
+
+  // ---- Soft light: probes + capsule occlusion + Jimenez multiBounceAO + backlit separation
   var occ = vec2f(1.0);
   if (!rival) { occ = capsuleOcc(P, Ng, 0u); }
-  let ao = (1.0 - 0.6 * wcSat(i.misc.y * 2.0)) * m.cavity * occ.x;
-  let amb = liftShade(softLight(rival, P, N), N, m.alb);
+  let ao = (1.0 - 0.58 * wcSat(i.misc.y * 2.0)) * m.cavity * occ.x;
+  var amb = liftShade(softLight(rival, P, N), N, m.alb);
   let key = F.keyLight[select(0u, 1u, rival)];
   let keyD = normalize(key.xyz + vec3f(0.0, 0.0, 1e-5));
   let keyL = softLight(rival, P, keyD) * key.w * occ.y;
-  var ambD = m.alb * (amb * multiBounceAO(ao, m.alb) + keyL * wcSat(dot(N, keyD)) * 0.6 * ao);
-  ambD += m.trans * softLight(rival, P, -N) * 0.35 * ao;
+  // Against the low sun, keep dark charcoal fabric dimensional with subtle cool back-sky fill + warm canyon rim wrap
+  let ag = pow(wcSat(dot(-V, L) * 1.15), 2.0);
+  if (part <= 2u || part == 6u) {
+    let upS = softLight(rival, P, vec3f(0.0, 0.0, 1.0));
+    let uL = max(wcLuma(upS), 1e-4);
+    let shDot = dot(normalize(L.xy + vec2f(1e-4, 0.0)), N.xy);
+    amb = mix(amb, vec3f(wcLuma(amb)) * vec3f(0.90, 1.0, 1.18), ag * 0.55 * wcSat(-shDot * 1.3 + 0.1));
+    let glWrap = wcSat(shDot * 0.62 + 0.55);
+    amb += upS * vec3f(1.38, 1.02, 0.64) * 1.9 * ag * glWrap * glWrap * (0.75 - 0.25 * N.z) * (0.35 + 0.65 * ao);
+    amb *= 1.0 + 0.32 * ag / (1.0 + 4.0 * wcLuma(amb) / uL);
+  }
+  var ambD = m.alb * (amb * multiBounceAO(ao, m.alb) + keyL * wcSat(dot(N, keyD)) * 0.58 * ao);
+  ambD += m.trans * softLight(rival, P, -N) * 0.38 * ao;
+
   let R = reflect(-V, N);
   let envP = softLight(rival, P, R);
   let gloss = 1.0 - smoothstep(0.15, 0.55, m.rough);
-  var envC = vec3f(0.0);
   let specOcc = wcSat(ao * 1.2) * mix(1.0, occ.y, 0.5);
-  if (gloss > 0.0) {
-    envC = mix(envP, wcCanyonEnv(R, m.rough, P), gloss);
-  } else {
-    envC = envP;
-  }
-  envC = envC * envBRDF(m.f0, m.rough, nv) * specOcc + m.sheen * envP * 0.25 * ao;
+  var envC = mix(envP, wcCanyonEnv(R, m.rough, P), gloss) * envBRDF(m.f0, m.rough, nv) * specOcc
+           + m.sheen * envP * (0.28 + 0.72 * pow(1.0 - nv, 3.0)) * ao;
   if (m.coat > 0.0) {
     let Rc = reflect(-V, Ng);
     let nvc = max(dot(Ng, V), 1e-4);
-    envC = envC * (1.0 - coatF) + wcCanyonEnv(Rc, 0.03, P) * envBRDF(vec3f(0.04), 0.03, nvc) * m.coat * specOcc;
-    ambD *= 1.0 - coatF;
+    let visRough = select(0.035, 0.015, part == 4u);
+    let coatEnv = mix(wcCanyonEnv(Rc, visRough, P), envR(Rc, visRough), select(0.25, 0.55, part == 4u));
+    envC = envC * (vec3f(1.0) - coatF) + coatEnv * coatF * specOcc;
+    ambD *= vec3f(1.0) - coatF;
   }
 
   let c = direct + ambD + envC;

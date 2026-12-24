@@ -1,18 +1,146 @@
 // =============================================================================
-// Wing Canyon — world.wgsl   [owner: feat/render-shaders]   (common.wgsl prepended)
-// Entry points
-//   shadows : vsWorldNear, vsWorldWide              (depth only, 14-float stride)
-//   scene   : vsWorld + fsTerrain                   (granite / scree / heather / snow)
-//             vsSea + fsSea                         (procedural Z = 0 fjord plane)
-//             vsWaterfall + fsWaterfall             (alpha-blended curtains, F.waterfalls)
-//             vsBird + fsBird                       (instanced 13-tri sea eagles / gulls)
-//             vsSky + fsSky                         (full-screen sky at reverse-Z far)
-// Vertex (56 B): p.xyz | n.xyz | matUV = (matId, u, v, wetness) |
-//                lightVis = (farSunVis, skyVis, cavity, wallFactor)
-// matId: 0 granite, 1 scree/talus, 2 tundra/heather, 3 snow, 4 sea (discarded:
-// the analytic sea plane renders it).
+// Wing Canyon (风峡翼装) — world.wgsl   [owner: feat/v2-six-layer-renderer]
+// Prepended with common.wgsl (@group(0) 0..10 frozen).
+//
+// 6-Layer Photogrammetry World Entry Points:
+//   Layer 1 (Corridor Terrain)  : vsWorldNear, vsWorldWide, vsWorld + fsTerrain
+//   Layer 2 (3D Scanned Cliffs) : vsInst + fsCliff, vsInstNear, vsInstWide
+//   Layer 3 (Boulders & Props)  : vsInst + fsRock / fsMisc (incl. animated windsock)
+//   Layer 4 (Nordic Trees/Shrub): vsInst + fsTreeZ (cutout depth prepass) + fsTree (color + bark)
+//                                 vsTreeShadowNear, vsTreeShadowWide + fsTreeShadow
+//   Layer 5 (Alpine Grass Tufts): vsInst + fsLeaf (pixel-min width, wind gusts, wingsuit wake)
+//   Layer 6 (Warning Cables)    : vsWire + fsWire (shutter-integrated sub-pixel AA ribbon)
+//   Fjord Sea / Waterfalls / Birds / Sky: vsSea+fsSea, vsWaterfall+fsWaterfall, vsBird+fsBird, vsSky+fsSky
 // =============================================================================
 
+@group(1) @binding(0) var envPrefilteredT: texture_2d<f32>;     // 512x768 RGBM16 (6 vertical bands of 512x128)
+@group(1) @binding(1) var tCliffAlb: texture_2d_array<f32>;     // 2048x2048 rgba8unorm-srgb scanned cliffs (5 layers)
+@group(1) @binding(2) var tCliffNrm: texture_2d_array<f32>;     // 2048x2048 rgba8unorm scanned cliff normals
+@group(1) @binding(3) var tPropAlb: texture_2d_array<f32>;      // 1024x1024 rgba8unorm-srgb boulders(0..2), wood(3), steel(4), bark(5)
+@group(1) @binding(4) var tPropNrm: texture_2d_array<f32>;      // 1024x1024 rgba8unorm prop normals
+@group(1) @binding(5) var tFoliageAlb: texture_2d_array<f32>;   // 1024x1024 rgba8unorm-srgb pine(0), fir(1), shrub0(2), shrub1(3), grass(4) + alpha
+@group(1) @binding(6) var tFoliageNrm: texture_2d_array<f32>;   // 1024x1024 rgba8unorm R=nx, G=ny, B=ao
+
+const VEL_SPRAY_TAG: f32 = 0.970;
+
+// ------------------------------------------------ prefiltered IBL helpers (G1)
+fn wcEnvBand(d: vec3f, band: f32) -> vec3f {
+  if (textureDimensions(envPrefilteredT).y < 6u) {
+    let r = select(clamp((band - 1.0) * 0.22, 0.0, 1.0), 0.95, band < 0.5);
+    return envR(d, r);
+  }
+  let u = fract(atan2(d.x, d.y) / WC_TAU);
+  let v = (band + clamp(0.5 - asin(clamp(d.z, -1.0, 1.0)) / WC_PI, 0.02, 0.98)) / 6.0;
+  let t = textureSampleLevel(envPrefilteredT, sW, vec2f(u, v), 0.0);
+  let range = F.reserved[0].w;
+  return t.rgb * t.a * select(16.0, range, range > 0.0);
+}
+fn wcEnvIrrad(N: vec3f) -> vec3f { return wcEnvBand(N, 0.0); }
+fn wcEnvSpec(R: vec3f, rough: f32) -> vec3f {
+  let k = clamp(1.0 + (rough - 0.15) * 5.0, 1.0, 5.0);
+  return mix(wcEnvBand(R, floor(k)), wcEnvBand(R, ceil(k)), fract(k));
+}
+fn wcUpLuma() -> f32 { return max(wcLuma(wcEnvIrrad(vec3f(0.0, 0.0, 1.0))), 0.14); }
+
+// ------------------------------------------------ warm bounce / shade calibration
+fn calm(E: vec3f) -> vec3f {
+  return mix(E, vec3f(1.075, 1.0, 0.915) * wcLuma(E), 0.68);
+}
+fn facing(z: f32) -> vec3f {
+  return mix(vec3f(1.22, 1.00, 0.77), vec3f(0.95, 1.0, 1.07), wcSat(0.5 + 0.5 * z));
+}
+fn wcClose(P: vec3f) -> f32 {
+  return smoothstep(26.0, 6.0, distance(F.camPos.xyz, P));
+}
+fn lift(E: vec3f, P: vec3f, N: vec3f, sh: f32) -> vec3f {
+  let d = distance(P, F.camPos.xyz);
+  let upL = wcUpLuma();
+  let dim = smoothstep(0.95, 0.32, wcLuma(E) / upL);
+  let mid = smoothstep(2.0, 14.0, d) * (1.0 - smoothstep(120.0, 275.0, d));
+  let wall = (0.65 + 0.35 * smoothstep(2.0, 15.0, d)) * (1.0 - smoothstep(115.0, 260.0, d));
+  let sunScale = clamp(wcLuma(F.sunE.rgb) / 10.5, 0.25, 1.45) * (0.45 + 0.55 * F.sunDir.w);
+  let shadeAmt = wcSat(max(dim, 1.0 - sh * wcSat(dot(N, F.sunDir.xyz))));
+  let warmed = calm(E) * mix(vec3f(1.0), vec3f(1.12, 1.01, 0.88), mid)
+             * mix(vec3f(1.0), vec3f(1.55, 1.28, 1.02), smoothstep(85.0, 14.0, d) * dim * 0.75);
+  let bounce = vec3f(0.24, 0.185, 0.132) * upL * sunScale * wall * shadeAmt;
+  return (warmed + bounce) * facing(N.z);
+}
+
+// Unified Nordic Lysefjord gneiss/granite calibration: keeps high-frequency scan
+// luminance & relief while harmonizing hue and spanning strata across mesh borders.
+fn gneiss(tx: vec3f, P: vec3f, N: vec3f) -> vec3f {
+  let q = dot(P.xy, vec2f(0.77, 0.64));
+  let fold = wcFb2(vec2f(q, P.z) * 0.027);
+  let bed = wcVn2(vec2f(q * 0.012, P.z * 0.36 + q * 0.071 + fold * 3.5));
+  let tint = mix(vec3f(0.84, 0.87, 0.92), vec3f(1.18, 1.11, 1.00), bed);
+  let iron = smoothstep(0.64, 0.89, fold + 0.12 * bed);
+  let stain = smoothstep(0.61, 0.87, wcVn2(vec2f(q * 0.59, P.z * 0.036))) * (1.0 - abs(N.z));
+  let lichen = smoothstep(0.66, 0.85, wcFb2(P.xy * 0.42 + P.z * 0.13)) * wcSat(N.z + 0.35);
+  var stone = mix(vec3f(wcLuma(tx)) * tint, tx, 0.22);
+  stone *= mix(vec3f(1.0), vec3f(1.24, 0.90, 0.68), iron);
+  return stone * mix(vec3f(1.0), vec3f(1.04, 1.08, 0.66), lichen) * (1.0 - 0.38 * stain);
+}
+
+fn wcFrameOf(P: vec3f, N: vec3f, uv: vec2f) -> mat3x3f {
+  let a = dpdx(P);
+  let b = dpdy(P);
+  let u = dpdx(uv);
+  let v = dpdy(uv);
+  let p = cross(b, N);
+  let q = cross(N, a);
+  let T = p * u.x + q * v.x;
+  let B = p * u.y + q * v.y;
+  let k = inverseSqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+  return mat3x3f(T * k, B * k, N);
+}
+
+fn wcIgn(px: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715))));
+}
+
+// Intrinsic Z-Y-X Euler rotation: Rz(yaw) * Ry(pitch) * Rx(roll)
+fn wcEulerZYX(yaw: f32, pitch: f32, roll: f32) -> mat3x3f {
+  let cz = cos(yaw); let sz = sin(yaw);
+  let cy = cos(pitch); let sy = sin(pitch);
+  let cx = cos(roll); let sx = sin(roll);
+  return mat3x3f(
+    vec3f(cz * cy, sz * cy, -sy),
+    vec3f(cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx),
+    vec3f(cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx)
+  );
+}
+
+// Close-up triplanar rock_face_03 micro-relief overlay (tGround/tGroundN layer 1)
+fn wcTriRockDetail(P: vec3f, N0: vec3f, nearW: f32, qScale: f32, gx: vec3f, gy: vec3f) -> vec4f {
+  if (nearW <= 0.01) { return vec4f(N0, 1.0); }
+  let q = P * qScale;
+  var w = pow(abs(N0), vec3f(6.0));
+  w /= max(w.x + w.y + w.z, 1e-5);
+  var h = vec3f(0.0);
+  var t = vec3f(0.0);
+  if (w.x > 0.08) {
+    t += w.x * textureSampleGrad(tGround, sW, q.yz, 1, gx.yz, gy.yz).rgb;
+    let k = textureSampleGrad(tGroundN, sW, q.yz, 1, gx.yz, gy.yz).rgb * 2.0 - 1.0;
+    h += w.x * vec3f(0.0, k.x, k.y);
+  }
+  if (w.y > 0.08) {
+    t += w.y * textureSampleGrad(tGround, sW, q.xz, 1, gx.xz, gy.xz).rgb;
+    let k = textureSampleGrad(tGroundN, sW, q.xz, 1, gx.xz, gy.xz).rgb * 2.0 - 1.0;
+    h += w.y * vec3f(k.x, 0.0, k.y);
+  }
+  if (w.z > 0.08) {
+    t += w.z * textureSampleGrad(tGround, sW, q.xy, 1, gx.xy, gy.xy).rgb;
+    let k = textureSampleGrad(tGroundN, sW, q.xy, 1, gx.xy, gy.xy).rgb * 2.0 - 1.0;
+    h += w.z * vec3f(k.x, k.y, 0.0);
+  }
+  let nOut = normalize(N0 + (h - N0 * dot(h, N0)) * 0.68 * nearW);
+  let dl = mix(1.0, clamp(wcLuma(t) / 0.165, 0.42, 1.65), 0.70 * nearW);
+  return vec4f(nOut, dl);
+}
+
+// =============================================================================
+// LAYER 1: BASE CORRIDOR TERRAIN (56 B / 14 floats)
+// =============================================================================
 struct WIn {
   @location(0) p: vec3f,
   @location(1) n: vec3f,
@@ -33,7 +161,6 @@ struct FO {
   @location(1) vel: vec4f,
 };
 
-// ------------------------------------------------------------------ shadows
 @vertex
 fn vsWorldNear(v: WIn) -> @builtin(position) vec4f {
   return F.sunNearVP * vec4f(v.p, 1.0);
@@ -43,7 +170,6 @@ fn vsWorldWide(v: WIn) -> @builtin(position) vec4f {
   return F.sunWideVP * vec4f(v.p, 1.0);
 }
 
-// ------------------------------------------------------------------ terrain
 @vertex
 fn vsWorld(v: WIn) -> WOut {
   var o: WOut;
@@ -63,7 +189,6 @@ struct WcLayer {
   nrm: vec3f,
 };
 
-// triplanar albedo + whiteout-blended normals with explicit gradients
 fn wcTri(layer: i32, P: vec3f, Ng: vec3f, b: vec3f, sc: f32, dPx: vec3f, dPy: vec3f) -> WcLayer {
   var alb = vec4f(0.0);
   var n = vec3f(0.0);
@@ -90,7 +215,7 @@ fn wcTri(layer: i32, P: vec3f, Ng: vec3f, b: vec3f, sc: f32, dPx: vec3f, dPy: ve
   o.nrm = normalize(n + Ng * 1e-4);
   return o;
 }
-// top-down planar sample (gentle ground: heather / snow)
+
 fn wcTop(layer: i32, P: vec3f, Ng: vec3f, sc: f32, dPx: vec3f, dPy: vec3f) -> WcLayer {
   let uv = P.xy * sc;
   var o: WcLayer;
@@ -100,32 +225,23 @@ fn wcTop(layer: i32, P: vec3f, Ng: vec3f, sc: f32, dPx: vec3f, dPy: vec3f) -> Wc
   return o;
 }
 
-// Close-up micro granite: ~1 cm mineral grains (biotite / quartz / feldspar)
-// + cm-scale fracture relief. Returns (normal delta xyz, albedo multiplier).
 fn grit(P: vec3f, N: vec3f, dist: f32, foot: f32) -> vec4f {
-  let fade = 1.0 - smoothstep(40.0, 85.0, dist);
+  let fade = 1.0 - smoothstep(40.0, 75.0, dist);
   if (fade <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
   let q = P - floor(P / 256.0) * 256.0;
   let h = wcHash33(floor(q * 95.0));
   let grainVis = fade * (1.0 - smoothstep(0.006, 0.03, foot));
   var a = 1.0;
-  if (h.x < 0.2) {
-    a = 0.48;
-  } else if (h.x > 0.84) {
-    a = 1.4;
-  } else if (h.x > 0.66) {
-    a = 1.12;
-  }
+  if (h.x < 0.2) { a = 0.48; }
+  else if (h.x > 0.84) { a = 1.40; }
+  else if (h.x > 0.66) { a = 1.12; }
   let s1 = 9.0;
   let s2 = 37.0;
   let e = 0.004;
-  let ex = vec3f(e, 0.0, 0.0);
-  let ey = vec3f(0.0, e, 0.0);
-  let ez = vec3f(0.0, 0.0, e);
   let f0 = wcVn3(q * s1) + 0.45 * wcVn3(q * s2);
-  let fx = wcVn3((q + ex) * s1) + 0.45 * wcVn3((q + ex) * s2);
-  let fy = wcVn3((q + ey) * s1) + 0.45 * wcVn3((q + ey) * s2);
-  let fz = wcVn3((q + ez) * s1) + 0.45 * wcVn3((q + ez) * s2);
+  let fx = wcVn3((q + vec3f(e, 0.0, 0.0)) * s1) + 0.45 * wcVn3((q + vec3f(e, 0.0, 0.0)) * s2);
+  let fy = wcVn3((q + vec3f(0.0, e, 0.0)) * s1) + 0.45 * wcVn3((q + vec3f(0.0, e, 0.0)) * s2);
+  let fz = wcVn3((q + vec3f(0.0, 0.0, e)) * s1) + 0.45 * wcVn3((q + vec3f(0.0, 0.0, e)) * s2);
   var g = (vec3f(fx, fy, fz) - vec3f(f0)) / e;
   g = g - N * dot(g, N);
   let reliefVis = fade * (1.0 - smoothstep(0.02, 0.12, foot));
@@ -151,15 +267,15 @@ fn fsTerrain(i: WOut) -> FO {
   let nMacro = wcFb2(P.xy * 0.021 + vec2f(P.z * 0.013, 0.0));
   let nMeso = wcVn2(P.xy * 0.19 + vec2f(P.z * 0.07));
 
-  // ---- material weights: baked matId refined by slope / altitude / noise
   var w = vec4f(wcSat(1.0 - abs(matId)), wcSat(1.0 - abs(matId - 1.0)), wcSat(1.0 - abs(matId - 2.0)), wcSat(1.0 - abs(matId - 3.0)));
   let cliff = smoothstep(0.46, 0.66, slope + (nMacro - 0.5) * 0.3);
   w.x = max(w.x, cliff);
   w.y = w.y * (1.0 - cliff * 0.7);
   w.z = w.z * (1.0 - cliff);
-  let snowLine = smoothstep(1040.0, 1210.0, P.z + (nMacro - 0.5) * 140.0);
-  let ledge = 1.0 - smoothstep(0.35, 0.62, slope);
-  w.w = max(w.w * ledge, snowLine * ledge * smoothstep(0.35, 0.6, nMeso + 0.25));
+  let snowLine = smoothstep(1180.0, 1215.0, P.z - nMacro * 24.0);
+  let ledge = 1.0 - smoothstep(0.32, 0.58, slope);
+  w.x += w.w * (1.0 - snowLine * ledge);
+  w.w = snowLine * ledge * max(w.w, smoothstep(0.3, 0.6, nMeso + 0.25));
   w = w / max(w.x + w.y + w.z + w.w, 1e-4);
 
   var b = pow(abs(Ng), vec3f(4.0));
@@ -170,43 +286,32 @@ fn fsTerrain(i: WOut) -> FO {
   var alb = vec3f(0.0);
   var Nm = vec3f(0.0);
   var rough = 0.0;
-  // granite strata with lichen + iron-oxide streaks
   if (w.x > 0.01) {
-    let g0 = wcTri(0, P, Ng, b, 1.0 / 7.5, dPx, dPy);
-    let g1 = wcTri(1, P, Ng, b, 1.0 / 2.2, dPx, dPy);
+    let g0 = wcTri(0, P + 3.0 * nMacro, Ng, b, 1.0 / 29.3, dPx, dPy);
+    let g1 = wcTri(1, P, Ng, b, 1.0 / 2.4, dPx, dPy);
     let crack = smoothstep(0.35, 0.7, nMeso);
-    var ga = mix(g0.alb.rgb, g0.alb.rgb * g1.alb.rgb * 2.0, 0.55 + 0.3 * crack);
+    let ga = gneiss(mix(g0.alb.rgb, g1.alb.rgb, 0.24 + 0.37 * crack), P, Ng);
     let gn = normalize(g0.nrm + g1.nrm);
-    let tw = vec2f(-Ng.y, Ng.x) + vec2f(1e-4, 0.0);
-    let along = dot(P.xy, normalize(tw));
-    let band = wcVn2(vec2f(P.z * 0.11 + nMacro * 3.0, along * 0.004));
-    ga *= mix(vec3f(0.80, 0.79, 0.77), vec3f(1.12, 1.06, 0.98), band);
-    let iron = smoothstep(0.55, 0.85, wcVn2(vec2f(along * 0.45, P.z * 0.018))) * smoothstep(0.3, 0.9, slope);
-    ga = mix(ga, ga * vec3f(1.35, 0.78, 0.48), iron * 0.55);
-    let lichen = smoothstep(0.58, 0.8, wcFb2(P.xy * 0.35 + vec2f(P.z * 0.21))) * wcSat(Ng.z * 1.6 + 0.4) * (1.0 - wet);
-    ga = mix(ga, mix(vec3f(0.42, 0.42, 0.30), vec3f(0.55, 0.50, 0.22), nMeso), lichen * 0.6);
     alb += ga * w.x;
     Nm += gn * w.x;
     rough += mix(0.80, 0.64, crack) * w.x;
   }
-  // talus scree boulders
   if (w.y > 0.01) {
     let s0 = wcTri(2, P, Ng, b, 1.0 / 3.0, dPx, dPy);
-    let hb = wcHash31(floor(P * 0.7));
-    alb += s0.alb.rgb * mix(0.72, 1.18, hb) * vec3f(1.0, 0.98, 0.95) * w.y;
+    let hb = wcVn3(P * 0.7);
+    alb += gneiss(s0.alb.rgb, P, Ng) * mix(0.74, 1.16, hb) * vec3f(1.0, 0.98, 0.95) * w.y;
     Nm += s0.nrm * w.y;
     rough += 0.82 * w.y;
   }
-  // alpine heather / dry grass tufts
   if (w.z > 0.01) {
     let m0 = wcTop(3, P, Ng, 1.0 / 2.6, dPx, dPy);
-    let tint = mix(vec3f(0.62, 0.50, 0.40), vec3f(1.05, 0.92, 0.58), smoothstep(0.3, 0.7, nMeso));
+    let m1 = wcTop(3, P + vec3f(11.3, 7.1, 0.0), Ng, 1.0 / 17.5, dPx, dPy);
+    let tint = mix(vec3f(0.84, 0.93, 0.54), vec3f(1.18, 1.02, 0.58), smoothstep(0.3, 0.7, nMeso));
     let tuft = wcVn2(P.xy * 3.7);
-    alb += m0.alb.rgb * tint * mix(0.8, 1.15, tuft) * w.z;
+    alb += mix(m0.alb.rgb, m1.alb.rgb, 0.32) * tint * mix(0.8, 1.15, tuft) * w.z;
     Nm += normalize(m0.nrm + vec3f((tuft - 0.5) * 0.3, (wcVn2(P.yx * 3.1) - 0.5) * 0.3, 0.0)) * w.z;
-    rough += 0.9 * w.z;
+    rough += 0.90 * w.z;
   }
-  // wind-scoured snow with sastrugi ripples
   if (w.w > 0.01) {
     let sn = wcTop(4, P, Ng, 1.0 / 4.0, dPx, dPy);
     let wd = normalize(vec2f(0.32, 0.95));
@@ -216,17 +321,15 @@ fn fsTerrain(i: WOut) -> FO {
     rough += 0.55 * w.w;
   }
   Nm = normalize(Nm + Ng * 1e-3);
-  alb *= mix(0.84, 1.1, wcFb2(P.xy * 0.0042));
+  alb *= mix(0.85, 1.12, wcFb2(P.xy * 0.0042));
 
-  // ---- close-up micro granite (within 85 m)
   let rockW = w.x + w.y;
-  if (dist < 85.0 && rockW > 0.05) {
+  if (dist < 75.0 && rockW > 0.05) {
     let g = grit(P, Ng, dist, foot);
     Nm = normalize(Nm + g.xyz * rockW);
     alb *= mix(1.0, g.w, rockW);
   }
 
-  // ---- waterfall spray apron: dark, glossy, rivulets
   if (wet > 0.001) {
     let riv = smoothstep(0.55, 0.9, wcVn2(vec2f(P.x * 1.7 + P.y * 1.3, P.z * 0.35 + F.time.x * 2.2)));
     alb = alb * mix(1.0, 0.42, wet);
@@ -235,7 +338,6 @@ fn fsTerrain(i: WOut) -> FO {
     Nm = normalize(mix(Nm, Ng, wet * 0.6));
   }
 
-  // ---- lighting
   let L = F.sunDir.xyz;
   let sh = shadowWorld(P, Ng, i.lv.x) * wcPilotCast(P);
   var occ = vec2f(1.0);
@@ -244,20 +346,18 @@ fn fsTerrain(i: WOut) -> FO {
   let nl = wcSat(dot(Nm, L));
   let f0 = mix(vec3f(0.035), vec3f(0.02), wet);
   let sunC = F.sunE.rgb * sh;
-  // rough-granite back-scatter keeps low-sun faces from going flat (Oren-Nayar-ish)
   let flatK = 1.0 + 0.25 * (1.0 - wet) * wcSat(dot(V, L)) * (1.0 - nl);
   let direct = sunC * (alb * WC_INV_PI * nl * flatK + sunSpec(Nm, V, L, f0, rough));
   let skyVis = wcSat(i.lv.y);
   let cav = mix(1.0, wcSat(i.lv.z), 0.7) * occ.x;
-  let amb = liftShade(envR(Nm, 0.92) * skyVis, Nm, alb);
+  let amb = lift(wcEnvIrrad(Nm) * skyVis, P, Nm, sh);
   let ambD = alb * amb * multiBounceAO(cav, alb);
   let R = reflect(-V, Nm);
   let ao = skyVis * cav;
   let specOcc = wcSat(pow(nv + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao);
-  let env = wcCanyonEnv(R, rough, P) * envBRDF(f0, rough, nv) * specOcc;
+  let env = wcEnvSpec(R, rough) * envBRDF(f0, rough, nv) * specOcc;
   var c = direct + ambD + env;
 
-  // snow sparkle: sparse grain glints toward the sun
   if (w.w > 0.05 && dist < 140.0) {
     let hs = wcHash33(floor((P - floor(P / 256.0) * 256.0) * 160.0));
     let gn = normalize(Nm + (hs - vec3f(0.5)) * 1.2);
@@ -272,7 +372,696 @@ fn fsTerrain(i: WOut) -> FO {
   return o;
 }
 
-// ---------------------------------------------------------------------- sea
+// =============================================================================
+// INSTANCED 3D PHOTOGRAMMETRY LAYERS 2, 3, 4, 5
+// Buffer 0 (40 B): p.xyz, n.xyz, a(u, v, kindCode, layerOrHalfWidth)
+// Buffer 1 (48 B, instance): iPosScale(xyz, scale), iRotSeed(yaw, pitch, roll, seed), iLight(rgb, farSunVis)
+// =============================================================================
+struct ProtoVIn {
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) a: vec4f,
+};
+struct InstIn {
+  @location(3) iPosScale: vec4f,
+  @location(4) iRotSeed: vec4f,
+  @location(5) iLight: vec4f,
+};
+struct IOut {
+  @invariant @builtin(position) pos: vec4f,
+  @location(0) P: vec3f,
+  @location(1) N: vec3f,
+  @location(2) a: vec4f,
+  @location(3) cur: vec4f,
+  @location(4) prv: vec4f,
+  @location(5) sd: vec4f,      // seed01, scale, gust, baseZ
+  @location(6) light: vec4f,   // irradR, irradG, irradB, farSunVis
+};
+struct TreeShOut {
+  @builtin(position) pos: vec4f,
+  @location(0) a: vec4f,
+};
+
+fn wcGrassGust(xy: vec2f, t: f32) -> f32 {
+  let wDir = vec2f(0.68, 0.73);
+  return smoothstep(0.42, 0.82, wcVn2((xy - wDir * t * 7.5) * vec2f(0.085, 0.12)) * 0.72
+                              + wcVn2((xy - wDir * t * 9.2) * 0.29 + vec2f(5.1, 2.3)) * 0.28);
+}
+
+fn wcGrassWake(baseP: vec3f, h: f32, t: f32) -> vec3f {
+  let pPos = F.pilotMat[3].xyz;
+  let rel = baseP - pPos;
+  let d2 = dot(rel, rel);
+  if (d2 >= 121.0 || h <= 1e-4) { return vec3f(0.0); }
+  let d = sqrt(d2);
+  let pFwd = normalize(vec3f(F.pilotMat[1].xy, 0.0) + vec3f(0.0, 1e-4, 0.0));
+  let rad = normalize(vec3f(rel.xy, 0.0) + vec3f(1e-4, 0.0, 0.0));
+  let speedK = clamp(F.flight.x / 42.0, 0.35, 1.35);
+  let k = (1.0 - smoothstep(1.2, 11.0, d)) * speedK;
+  let flutter = 0.78 + 0.22 * sin(t * 28.0 + baseP.x * 4.5 + baseP.y * 3.2);
+  let push = normalize(rad * 0.65 + pFwd * 0.75) * h * 0.82 * k * flutter;
+  return vec3f(push.xy, -h * 0.72 * k);
+}
+
+fn wcInstBasePos(v: ProtoVIn, i: InstIn, t: f32) -> vec3f {
+  let R = wcEulerZYX(i.iRotSeed.x, i.iRotSeed.y, i.iRotSeed.z);
+  var q = v.p * i.iPosScale.w;
+  if (abs(v.a.z - 6.0) < 0.2) {
+    let sd = i.iRotSeed.w;
+    let patchH = 0.72 + 0.56 * fract(sd * 7.31);
+    let waveH = 0.78 + 0.44 * (0.5 + 0.5 * sin(i.iPosScale.x * 0.41 + 1.7 * sin(i.iPosScale.y * 0.33)));
+    q.z *= min(1.42, patchH * waveH);
+    q = vec3f(q.xy * (0.82 + 0.42 * fract(sd * 13.7)), q.z);
+  }
+  var P = i.iPosScale.xyz + R * q;
+  if (v.a.z >= 9.5) {
+    let h = max(P.z - i.iPosScale.z, 0.0);
+    let amp = select(0.0046, 0.0022, v.a.z >= 19.5);
+    P += vec3f(
+      sin(t * 1.3 + i.iPosScale.x * 0.7) + 0.42 * sin(t * 4.1 + P.x * 1.7 + P.z * 2.1),
+      cos(t * 1.1 + i.iPosScale.y * 0.6) + 0.42 * cos(t * 3.7 + P.y * 1.9 + P.z * 1.6),
+      0.0
+    ) * amp * h;
+  }
+  return P;
+}
+
+@vertex
+fn vsInst(v: ProtoVIn, i: InstIn) -> IOut {
+  let t = F.time.x;
+  let tPrev = t - max(F.time.y, 1e-4);
+  let R = wcEulerZYX(i.iRotSeed.x, i.iRotSeed.y, i.iRotSeed.z);
+  let scale = i.iPosScale.w;
+  var P = wcInstBasePos(v, i, t);
+  var Pprev = wcInstBasePos(v, i, tPrev);
+  var N = normalize(R * v.n + vec3f(0.0, 0.0, 1e-5));
+  var gVal = 0.0;
+
+  // Layer 5: 3D wind-bent alpine grass tufts — pixel-min AA blade width + wind gusts + wingsuit wake
+  if (abs(v.a.z - 6.0) < 0.2) {
+    let localT = vec3f(-v.n.y, v.n.x, 0.0) / max(length(v.n.xy), 1e-4);
+    let T = normalize(R * localT);
+    let W0 = v.a.w * scale;
+    let sgnW = select(-1.0, 1.0, W0 >= 0.0);
+    P -= T * W0;
+    Pprev -= T * W0;
+    let toCam = F.camPos.xyz - P;
+    let d = max(length(toCam), 0.1);
+    let W = abs(W0) * mix(0.68, 1.0, smoothstep(2.0, 9.0, d));
+    let F_ = normalize(cross(toCam / d, vec3f(0.0, 0.0, 1.0)) + vec3f(1e-4, 0.0, 0.0));
+    let tt = normalize(T + F_ * select(-0.78, 0.78, dot(T, F_) >= 0.0));
+    let minW = d * F.camRight.w * 0.62 * (1.0 - 0.72 * v.a.x + 0.34 * v.a.x * smoothstep(4.0, 10.0, d) * smoothstep(65.0, 35.0, d));
+    let wFinal = max(W, minW);
+    let h = max(P.z - i.iPosScale.z, 0.0);
+    let windFlut = vec3f(
+      sin(t * 2.4 + i.iPosScale.x * 0.7 + i.iPosScale.y * 0.4) + 0.45 * sin(t * 5.2 + i.iPosScale.y * 1.7),
+      cos(t * 1.9 + i.iPosScale.y * 0.6) + 0.40 * sin(t * 6.1 + i.iPosScale.x * 2.1),
+      0.0
+    ) * h * h * 0.09;
+    gVal = wcGrassGust(i.iPosScale.xy, t);
+    let gustFade = 1.0 - smoothstep(55.0, 110.0, d);
+    let gustPush = vec2f(0.68, 0.73) * gVal * (0.28 + 0.08 * sin(t * 8.5 + i.iPosScale.x * 1.3 + i.iPosScale.y * 0.9)) * gustFade;
+    let gustOff = vec3f(gustPush * h, -0.38 * dot(gustPush, gustPush) * h);
+    let wakeOff = wcGrassWake(i.iPosScale.xyz, h, t);
+    let totOff = tt * sgnW * wFinal + windFlut + gustOff + wakeOff;
+    P += totOff;
+    Pprev += tt * sgnW * wFinal + windFlut * 0.92 + gustOff * 0.92 + wakeOff * 0.85;
+  }
+
+  // Layer 3: Animated backlit windsock wave flutter (kind == 9.3, a.x in 0..1 along sock)
+  if (abs(v.a.z - 9.3) < 0.08) {
+    let tW = t * 7.4 + i.iPosScale.x * 1.7;
+    let ph = v.a.x * 5.0 - tW;
+    let k = v.a.x * (0.30 + 0.70 * v.a.x);
+    let dY = k * (0.12 * sin(ph + v.a.y * 1.6) + 0.045 * sin(ph * 2.0 + v.a.y * 6.5 + 1.0));
+    let dZ = k * (0.045 * cos(ph * 1.35 + v.a.y * 2.2));
+    let dd = (k * (0.60 * cos(ph + v.a.y * 1.6) + 0.45 * cos(ph * 2.0 + v.a.y * 6.5 + 1.0)) + 0.14 * sin(ph + v.a.y * 1.6));
+    P += R * vec3f(0.0, dY, dZ) * scale;
+    let tWp = tPrev * 7.4 + i.iPosScale.x * 1.7;
+    let php = v.a.x * 5.0 - tWp;
+    let dYp = k * (0.12 * sin(php + v.a.y * 1.6) + 0.045 * sin(php * 2.0 + v.a.y * 6.5 + 1.0));
+    let dZp = k * (0.045 * cos(php * 1.35 + v.a.y * 2.2));
+    Pprev += R * vec3f(0.0, dYp, dZp) * scale;
+    N = normalize(N + R * vec3f(dd * 0.45, 0.0, 0.24 * k * cos(ph * 1.35)));
+  }
+
+  var o: IOut;
+  let wp = vec4f(P, 1.0);
+  o.pos = F.vp * wp;
+  o.P = P;
+  o.N = N;
+  o.a = v.a;
+  o.cur = F.vpNoJitter * wp;
+  o.prv = F.vpPrev * vec4f(Pprev, 1.0);
+  o.sd = vec4f(i.iRotSeed.w, scale, gVal, i.iPosScale.z);
+  o.light = i.iLight;
+  return o;
+}
+
+@vertex
+fn vsInstNear(v: ProtoVIn, i: InstIn) -> @builtin(position) vec4f {
+  return F.sunNearVP * vec4f(wcInstBasePos(v, i, F.time.x), 1.0);
+}
+@vertex
+fn vsInstWide(v: ProtoVIn, i: InstIn) -> @builtin(position) vec4f {
+  return F.sunWideVP * vec4f(wcInstBasePos(v, i, F.time.x), 1.0);
+}
+@vertex
+fn vsTreeShadowNear(v: ProtoVIn, i: InstIn) -> TreeShOut {
+  var o: TreeShOut;
+  o.pos = F.sunNearVP * vec4f(wcInstBasePos(v, i, F.time.x), 1.0);
+  o.a = v.a;
+  return o;
+}
+@vertex
+fn vsTreeShadowWide(v: ProtoVIn, i: InstIn) -> TreeShOut {
+  var o: TreeShOut;
+  o.pos = F.sunWideVP * vec4f(wcInstBasePos(v, i, F.time.x), 1.0);
+  o.a = v.a;
+  return o;
+}
+@fragment
+fn fsTreeShadow(i: TreeShOut) {
+  if (i.a.z >= 9.5 && i.a.z < 19.5) {
+    let maxL = max(i32(textureNumLayers(tFoliageAlb)) - 1, 0);
+    let ly = clamp(i32(round(i.a.w)), 0, maxL);
+    let a = textureSample(tFoliageAlb, sW, i.a.xy, ly).a;
+    if (a < 0.08 + 0.84 * wcIgn(i.pos.xy)) { discard; }
+  }
+}
+
+// =============================================================================
+// LAYER 2: INSTANCED 3D PHOTOGRAMMETRY CLIFF OVERHANGS (fsCliff)
+// =============================================================================
+@fragment
+fn fsCliff(i: IOut) -> FO {
+  wcFragPx = i.pos.xy;
+  let P = i.P;
+  let toCam = F.camPos.xyz - P;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+  let L = F.sunDir.xyz;
+  let E = F.sunE.rgb;
+  let G = normalize(i.N);
+  let uv = i.a.xy;
+  let maxL = max(i32(textureNumLayers(tCliffAlb)) - 1, 0);
+  let ly = clamp(i32(round(i.a.w)), 0, maxL);
+  let M3 = wcFrameOf(P, G, uv);
+
+  let tx = textureSample(tCliffAlb, sW, uv, ly).rgb;
+  let tn = textureSample(tCliffNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+  var N = normalize(M3 * vec3f(tn.xy * 1.35, max(tn.z, 0.15)));
+  let cav = 0.42 + 0.58 * wcSat(tn.z);
+
+  // Close-up < 75 m triplanar rock_face_03 micro-relief overlay
+  let qScale = 1.0 / 2.4;
+  let gx = dpdx(P) * qScale * F.camUp.w;
+  let gy = dpdy(P) * qScale * F.camUp.w;
+  let nearW = 1.0 - smoothstep(22.0, 75.0, dist);
+  let det = wcTriRockDetail(P + vec3f(i.sd.x * 7.0), N, nearW, qScale, gx, gy);
+  N = det.xyz;
+  let dl = det.w;
+
+  // Unified Nordic gneiss/granite stone calibration + deep crevice darkening
+  let lu = wcLuma(tx);
+  let deepCrev = smoothstep(0.58, 0.16, lu / 0.23);
+  var alb = min(gneiss(tx, P, N) * (0.76 + 0.28 * i.sd.x) * dl, vec3f(0.62));
+  alb *= 1.0 - 0.48 * deepCrev;
+
+  // Alpine dust / olive heather / wind-packed snow settling on upward ledges
+  let topLedge = smoothstep(0.62, 0.92, N.z);
+  let nTop = wcVn2(P.xy * 0.45);
+  let snowBand = smoothstep(1180.0, 1220.0, P.z - nTop * 20.0);
+  let ledgeCol = mix(
+    mix(vec3f(0.24, 0.22, 0.13), vec3f(0.31, 0.25, 0.16), nTop),
+    vec3f(0.78, 0.81, 0.86),
+    snowBand
+  );
+  alb = mix(alb, ledgeCol, topLedge * mix(0.52, 0.82, snowBand));
+
+  let nl = wcSat(dot(N, L));
+  let sh = shadowWorld(P, G, i.light.w) * wcPilotCast(P) * step(-0.06, dot(G, L));
+  let nv = max(dot(N, V), 0.03);
+  let envN = wcEnvIrrad(N);
+  let envG = wcEnvIrrad(G);
+  let dirK = clamp(wcLuma(envN) / max(wcLuma(envG), 1e-4), 0.45, 1.85);
+  let hasBaked = wcLuma(i.light.rgb) > 0.005;
+  let baseAmb = select(envN, i.light.rgb, hasBaked);
+  let li = lift(baseAmb, P, N, sh);
+  let am = alb * li * dirK * cav * (1.0 + 0.52 * (1.0 - sh));
+  let rough = mix(0.80, 0.56, topLedge * snowBand);
+  let f0 = vec3f(0.035);
+  let direct = (alb * WC_INV_PI * nl + sunSpec(N, V, L, f0, rough)) * E * sh;
+  let env = wcEnvSpec(reflect(-V, N), rough) * envBRDF(f0, rough, nv) * cav * 0.72;
+  let c = direct + am + env;
+
+  let ambShare = wcSat(wcLuma(am + env) / max(wcLuma(c), 1e-5));
+  let cl = wcClose(P);
+  // Keep close-wall motion blur halved while avoiding VEL_TAG.PILOT (0.985) / SPRAY (0.970)
+  let velTag = select(1.0, min(1.0 - 0.58 * cl, 0.94), cl > 0.015);
+  var o: FO;
+  o.color = vec4f(fjordFog(c, P), 1.0);
+  o.vel = vec4f(wcVel(i.cur, i.prv), velTag, ambShare);
+  return o;
+}
+
+// =============================================================================
+// LAYER 3: INSTANCED 3D SCANNED BOULDERS (fsRock) & HUMAN-SCALE PROPS (fsMisc)
+// =============================================================================
+@fragment
+fn fsRock(i: IOut) -> FO {
+  wcFragPx = i.pos.xy;
+  let P = i.P;
+  let toCam = F.camPos.xyz - P;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+  let L = F.sunDir.xyz;
+  let E = F.sunE.rgb;
+  let G = normalize(i.N);
+  let uv = i.a.xy;
+  let maxL = max(i32(textureNumLayers(tPropAlb)) - 1, 0);
+  let ly = clamp(i32(round(i.a.w)), 0, min(maxL, 2));
+  let M3 = wcFrameOf(P, G, uv);
+
+  let tx = textureSample(tPropAlb, sW, uv, ly).rgb;
+  let tn = textureSample(tPropNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+  var N = normalize(M3 * vec3f(tn.xy * 1.25, max(tn.z, 0.15)));
+  let cav = 0.50 + 0.50 * wcSat(tn.z);
+
+  // < 60 m triplanar rock_face_03 micro-detail
+  let qScale = 1.0 / 2.1;
+  let gx = dpdx(P) * qScale * F.camUp.w;
+  let gy = dpdy(P) * qScale * F.camUp.w;
+  let nearW = 1.0 - smoothstep(18.0, 60.0, dist);
+  let det = wcTriRockDetail(P + vec3f(i.sd.x * 5.0), N, nearW, qScale, gx, gy);
+  N = det.xyz;
+
+  var alb = gneiss(tx, P, N) * (0.78 + 0.34 * fract(i.sd.x * 7.3)) * det.w;
+  // Ledge dust / alpine moss / snow on top, dark ground-contact cavity at foot
+  let topW = smoothstep(0.42, 0.92, N.z);
+  let snowBand = smoothstep(1180.0, 1215.0, P.z);
+  let topCol = mix(vec3f(0.26, 0.23, 0.15), vec3f(0.76, 0.79, 0.84), snowBand);
+  alb = mix(alb, topCol, topW * 0.42);
+  let footCav = 1.0 - 0.52 * smoothstep(0.22, -0.48, G.z);
+  alb *= footCav;
+
+  let nl = wcSat(dot(N, L));
+  let sh = shadowWorld(P, G, i.light.w) * wcPilotCast(P);
+  let nv = max(dot(N, V), 0.03);
+  let envN = wcEnvIrrad(N);
+  let baseAmb = select(envN, i.light.rgb, wcLuma(i.light.rgb) > 0.005);
+  let am = alb * lift(baseAmb, P, N, sh) * cav * (0.45 + 0.55 * footCav);
+  let f0 = vec3f(0.035);
+  let rough = 0.80;
+  let direct = (alb * WC_INV_PI * nl + sunSpec(N, V, L, f0, rough)) * E * sh;
+  let env = wcEnvSpec(reflect(-V, N), rough) * envBRDF(f0, rough, nv) * cav * 0.75;
+  let c = direct + am + env;
+
+  let ambShare = wcSat(wcLuma(am + env) / max(wcLuma(c), 1e-5));
+  var o: FO;
+  o.color = vec4f(fjordFog(c, P), 1.0);
+  o.vel = vec4f(wcVel(i.cur, i.prv), 1.0, ambShare);
+  return o;
+}
+
+// Procedural SDF yellow/black Nordic chevron warning sign
+fn wcChevronPlate(uv: vec2f, px: f32) -> vec3f {
+  let p = uv * 2.0 - vec2f(1.0);
+  let x = p.x + abs(p.y) * 0.66;
+  let arrow = smoothstep(-0.12 - px, -0.12 + px, x) * (1.0 - smoothstep(0.34 - px, 0.34 + px, x));
+  let rim = max(smoothstep(0.84 - px, 0.84 + px, abs(p.x)), smoothstep(0.86 - px, 0.86 + px, abs(p.y)));
+  let dirt = wcFb2(p * vec2f(6.5, 3.5) + vec2f(3.0, 7.0));
+  let yellow = vec3f(0.68, 0.39, 0.018) * (0.80 + 0.34 * dirt);
+  return mix(yellow, vec3f(0.016, 0.016, 0.018), max(arrow, rim) * 0.95);
+}
+
+@fragment
+fn fsMisc(i: IOut, @builtin(front_facing) ff: bool) -> FO {
+  wcFragPx = i.pos.xy;
+  let P = i.P;
+  let toCam = F.camPos.xyz - P;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+  let L = F.sunDir.xyz;
+  let E = F.sunE.rgb;
+  var G = normalize(i.N);
+  if (!ff) { G = -G; }
+  var N = G;
+  let uv = i.a.xy;
+  let kind = i.a.z;
+  let maxL = max(i32(textureNumLayers(tPropAlb)) - 1, 0);
+  let M3 = wcFrameOf(P, G, uv);
+
+  var alb = vec3f(0.22, 0.19, 0.16);
+  var rough = 0.72;
+  var f0 = vec3f(0.04);
+  var trans = vec3f(0.0);
+  var glow = 1.0;
+
+  if (abs(kind - 9.3) < 0.08) {
+    // Animated backlit windsock: vibrant orange & white nylon bands
+    let bandIdx = i32(floor(clamp(uv.x, 0.0, 0.999) * 5.0));
+    let isOrange = (bandIdx % 2) == 0;
+    let seam = 1.0 - smoothstep(0.015, 0.045, abs(fract(uv.x * 5.0) - 0.5) * 2.0);
+    let weave = 0.94 + 0.12 * wcVn2(uv * vec2f(95.0, 48.0));
+    let weather = 0.84 + 0.24 * wcFb2(uv * vec2f(6.0, 4.0) + vec2f(i.sd.x * 13.0));
+    alb = select(vec3f(0.84, 0.81, 0.74), vec3f(0.84, 0.20, 0.022), isOrange) * weave * weather;
+    alb *= 1.0 - 0.32 * seam;
+    rough = 0.68;
+    f0 = vec3f(0.035);
+    trans = alb * select(vec3f(0.75, 0.72, 0.66), vec3f(1.25, 0.65, 0.25), isOrange) * 0.85;
+  } else if (abs(kind - 2.0) < 0.25) {
+    // Weathered timber planks (launch platform, pier, guard posts)
+    let ly = clamp(select(3, i32(round(i.a.w)), i.a.w > 0.5), 0, maxL);
+    let tx = textureSample(tPropAlb, sW, uv, ly).rgb;
+    let tn = textureSample(tPropNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+    N = normalize(M3 * vec3f(tn.xy * 1.15, max(tn.z, 0.2)));
+    let silver = smoothstep(0.35, 0.78, wcFb2(P.xy * 1.8 + vec2f(P.z * 0.6)));
+    alb = mix(tx, vec3f(wcLuma(tx)) * vec3f(0.95, 0.93, 0.90), silver * 0.45) * (0.82 + 0.30 * i.sd.x);
+    rough = 0.84;
+  } else if (abs(kind - 2.5) < 0.25) {
+    // Rusty / galvanized steel beams & guardrails
+    let ly = clamp(select(4, i32(round(i.a.w)), i.a.w > 0.5), 0, maxL);
+    let tx = textureSample(tPropAlb, sW, uv, ly).rgb;
+    let tn = textureSample(tPropNrm, sW, uv, ly).rgb * 2.0 - 1.0;
+    N = normalize(M3 * vec3f(tn.xy * 1.1, max(tn.z, 0.2)));
+    let rust = smoothstep(0.48, 0.76, wcFb2(P.xy * 1.4 + vec2f(P.z * 1.2)) + (tx.r - tx.b) * 0.7);
+    alb = mix(tx * 0.35, vec3f(0.18, 0.075, 0.032) * (0.7 + 0.6 * wcLuma(tx)), rust);
+    f0 = mix(vec3f(0.46, 0.47, 0.48), vec3f(0.05), rust * 0.85);
+    rough = mix(0.36, 0.78, rust);
+  } else {
+    // Painted human-scale props (kind == 3.0): 1=yellow chevron, 2=Nordic red boathouse, 3=orange marker sphere
+    let sub = i32(round(i.a.w));
+    if (sub == 1) {
+      let px = max(dist * F.camRight.w * 2.0, 0.008);
+      alb = wcChevronPlate(uv, px);
+      rough = 0.40;
+      glow = 1.65;
+    } else if (sub == 2) {
+      let woodLy = clamp(3, 0, maxL);
+      let wTx = textureSample(tPropAlb, sW, uv * vec2f(2.0, 2.0), woodLy).rgb;
+      let wTn = textureSample(tPropNrm, sW, uv * vec2f(2.0, 2.0), woodLy).rgb * 2.0 - 1.0;
+      N = normalize(M3 * vec3f(wTn.xy * 0.9, max(wTn.z, 0.25)));
+      let trim = step(0.455, abs(uv.x - 0.5));
+      let plank = 0.86 + 0.24 * smoothstep(0.06, 0.18, fract(uv.x * 10.0));
+      let faluRed = vec3f(0.36, 0.052, 0.030) * (0.65 + 0.85 * wcLuma(wTx)) * plank;
+      alb = mix(faluRed, vec3f(0.76, 0.75, 0.71) * (0.85 + 0.25 * wcLuma(wTx)), trim);
+      rough = mix(0.76, 0.58, trim);
+    } else if (sub == 3) {
+      let eqSeam = 1.0 - smoothstep(0.015, 0.04, abs(uv.y - 0.5));
+      alb = vec3f(0.88, 0.21, 0.022) * (1.0 - 0.30 * eqSeam);
+      rough = 0.28;
+      f0 = vec3f(0.05);
+      glow = 1.25;
+    } else {
+      alb = vec3f(0.28, 0.30, 0.33) * (0.82 + 0.32 * i.sd.x);
+      rough = 0.52;
+    }
+  }
+
+  let nl = dot(N, L);
+  let sh = shadowWorld(P, G, i.light.w) * wcPilotCast(P);
+  let nv = max(dot(N, V), 0.03);
+  let baseAmb = select(wcEnvIrrad(N), i.light.rgb, wcLuma(i.light.rgb) > 0.005);
+  let am = alb * lift(baseAmb, P, N, sh) * glow;
+  var direct = (alb * WC_INV_PI * wcSat(nl) + sunSpec(N, V, L, f0, rough)) * E * sh;
+  if (wcLuma(trans) > 0.001) {
+    let backGlow = pow(wcSat(dot(-V, L)), 4.0);
+    direct += trans * WC_INV_PI * (0.45 * wcSat(-nl) + 1.35 * backGlow) * E * sh;
+  }
+  let env = wcEnvSpec(reflect(-V, N), rough) * envBRDF(f0, rough, nv) * 0.82;
+  let c = direct + am + env;
+
+  let ambShare = wcSat(wcLuma(am + env) / max(wcLuma(c), 1e-5));
+  var o: FO;
+  o.color = vec4f(fjordFog(c, P), 1.0);
+  o.vel = vec4f(wcVel(i.cur, i.prv), 1.0, ambShare);
+  return o;
+}
+
+// =============================================================================
+// LAYER 4: INSTANCED 3D SCANNED NORDIC PINES, FIRS & SHRUBS (fsTreeZ + fsTree)
+// =============================================================================
+fn wcNordicNeedleColor(tx: vec3f, uv: vec2f, seed: f32) -> vec3f {
+  let varN = wcVn2(uv * 28.0 + vec2f(seed * 53.0));
+  var a = tx * mix(vec3f(0.84, 0.94, 0.96), vec3f(1.12, 1.02, 0.86), seed * seed) * (0.82 + 0.34 * fract(seed * 13.7));
+  let lu = wcLuma(a);
+  a = mix(vec3f(lu) * vec3f(0.76, 1.04, 0.72), a, 0.62);
+  return a * mix(vec3f(0.84, 0.90, 0.94), vec3f(1.18, 1.10, 0.92), varN);
+}
+
+// Pass A — Depth Cutout Prepass (colorWriteMask = 0, depthWrite = true, depthCompare = 'greater')
+@fragment
+fn fsTreeZ(i: IOut) {
+  wcFragPx = i.pos.xy;
+  if (i.a.z >= 19.5) { return; } // opaque trunk/bark writes depth directly
+  let P = i.P;
+  let V = normalize(F.camPos.xyz - P);
+  let uv = i.a.xy;
+  let gx = dpdx(uv) * F.camUp.w;
+  let gy = dpdy(uv) * F.camUp.w;
+  let G = normalize(cross(dpdx(P), dpdy(P)) + vec3f(0.0, 0.0, 1e-5));
+  let maxL = max(i32(textureNumLayers(tFoliageAlb)) - 1, 0);
+  let ly = clamp(i32(round(i.a.w)), 0, maxL);
+  let mo = smoothstep(1.5, 9.0, length(wcVel(i.cur, i.prv) * F.res.xy) * 0.5);
+  let gk = mix(0.40, 0.82, mo);
+  let t = textureSampleGrad(tFoliageAlb, sW, uv, ly, gx * gk, gy * gk);
+  let dim = vec2f(textureDimensions(tFoliageAlb));
+  let mip = max(0.0, 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)) * dim.x * dim.y, 1e-6)));
+  let graze = smoothstep(0.10, 0.34, abs(dot(G, V)));
+  var cov = min(t.a * (1.0 + 0.24 * mip), 1.0) * graze;
+  // Close-up needle/leaf edge breakup when close to camera
+  if (mip < 0.8) {
+    let brk = wcVn2(uv * 220.0 + vec2f(i.sd.x * 31.0));
+    cov *= mix(0.82 + 0.36 * brk, 1.0, smoothstep(0.1, 0.8, mip));
+  }
+  let thr = mix(0.40, mix(0.20 + 0.46 * noiseT(i.pos.xy), 0.32 + 0.14 * noiseT(i.pos.xy), mo), wcSat(mip * 0.7 + 0.15));
+  if (cov < thr) { discard; }
+}
+
+// Pass B — Foliage Color Pass (depthCompare = 'equal', depthWrite = false) + Bark Path
+@fragment
+fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
+  wcFragPx = i.pos.xy;
+  let P = i.P;
+  let toCam = F.camPos.xyz - P;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+  let L = F.sunDir.xyz;
+  let E = F.sunE.rgb;
+  let uv = i.a.xy;
+  let gx = dpdx(uv) * F.camUp.w;
+  let gy = dpdy(uv) * F.camUp.w;
+  var G = normalize(cross(dpdx(P), dpdy(P)) + vec3f(0.0, 0.0, 1e-5));
+  if (dot(G, V) < 0.0) { G = -G; }
+  let M = wcFrameOf(P, G, uv);
+  let seed = i.sd.x;
+
+  // Opaque bark (kind >= 19.5)
+  if (i.a.z >= 19.5) {
+    let maxP = max(i32(textureNumLayers(tPropAlb)) - 1, 0);
+    let ly = clamp(select(5, i32(round(i.a.w)), i.a.w >= 0.0), 0, maxP);
+    let G2 = normalize(i.N);
+    let M2 = mat3x3f(M[0], M[1], G2);
+    let t = textureSampleGrad(tPropAlb, sW, uv, ly, gx, gy).rgb;
+    let n = textureSampleGrad(tPropNrm, sW, uv, ly, gx, gy).rgb * 2.0 - 1.0;
+    let N = normalize(M2 * vec3f(n.xy * 1.2, max(n.z, 0.2)));
+    let alb = t * (0.78 + 0.36 * seed);
+    let sh = shadowWorld(P, G2, i.light.w) * wcPilotCast(P);
+    let ao = 0.55 + 0.45 * wcSat(n.z);
+    let baseAmb = select(wcEnvIrrad(N), i.light.rgb, wcLuma(i.light.rgb) > 0.005);
+    let am = alb * lift(baseAmb, P, N, sh) * ao;
+    let c = (alb * WC_INV_PI * wcSat(dot(N, L)) + sunSpec(N, V, L, vec3f(0.035), 0.82)) * E * sh + am;
+    var fo: FO;
+    fo.color = vec4f(fjordFog(c, P), 1.0);
+    fo.vel = vec4f(wcVel(i.cur, i.prv), 1.0, wcSat(wcLuma(am) / max(wcLuma(c), 1e-5)));
+    return fo;
+  }
+
+  // Scanned foliage cards (kind 10..19)
+  let maxL = max(i32(textureNumLayers(tFoliageAlb)) - 1, 0);
+  let ly = clamp(i32(round(i.a.w)), 0, maxL);
+  let mo = smoothstep(1.5, 9.0, length(wcVel(i.cur, i.prv) * F.res.xy) * 0.5);
+  let gk = mix(0.40, 0.82, mo);
+  let t = textureSampleGrad(tFoliageAlb, sW, uv, ly, gx * gk, gy * gk);
+  let dim = vec2f(textureDimensions(tFoliageAlb));
+  let mip = max(0.0, 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)) * dim.x * dim.y, 1e-6)));
+  let q = textureSampleGrad(tFoliageNrm, sW, uv, ly, gx * 0.45, gy * 0.45);
+  let xy = q.xy * 2.0 - 1.0;
+  let U = M[0];
+  let W = -M[1];
+  var N = normalize(U * xy.x + W * xy.y + normalize(cross(U, W) + vec3f(0.0, 0.0, 1e-5)) * sqrt(max(1.0 - dot(xy, xy), 0.04)));
+  if (dot(N, V) < 0.0) { N = -N; }
+
+  // Spherical crown normal blend at distance + crown self-shadowing
+  let wh = smoothstep(55.0, 130.0, dist);
+  let crownN = normalize(normalize(i.N) + V * 0.40 * wh);
+  let S = normalize(N * 0.62 + crownN * 0.55);
+  let selfSh = mix(1.0, 0.32 + 0.68 * smoothstep(-0.65, 0.42, dot(crownN, L)), wh);
+
+  let alb = wcNordicNeedleColor(t.rgb, uv, seed) * 0.92;
+  let tr = alb * vec3f(0.95, 1.12, 0.48);
+  let ao = clamp(q.z * 1.35, 0.16, 1.0);
+  let thin = smoothstep(0.28, 0.92, 1.0 - abs(dot(normalize(i.N), V)));
+  let sh = shadowWorld(P, vec3f(0.0, 0.0, 1.0), i.light.w) * wcPilotCast(P);
+  let nl = dot(N, L);
+
+  let baseAmb = select(wcEnvIrrad(normalize(S + vec3f(0.0, 0.0, 0.35))), i.light.rgb, wcLuma(i.light.rgb) > 0.005);
+  let am = alb * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.45), (1.0 - sh) * 0.55);
+  let Es = E * sh * selfSh;
+  var c = (alb * wcSat(dot(S, L) * 0.85 + 0.15) * smoothstep(-0.35, 0.25, nl) * 1.30
+         + tr * wcSat(-nl * 0.8 + 0.25) * mix(0.55, 1.05, thin)
+         + tr * mix(0.20, 1.30, thin) * pow(wcSat(dot(-V, L)), 5.0)) * WC_INV_PI * Es * (0.24 + 0.76 * ao) + am;
+
+  // Mip-attenuated waxy needle sun glint + sky grazing rim
+  let gl = wcSat(mip * 0.55);
+  c += (min(sunSpec(N, V, L, vec3f(0.04), mix(0.44, 0.62, gl)), vec3f(mix(0.095, 0.015, gl))) * Es
+     + baseAmb * (0.014 + 0.09 * pow(1.0 - abs(dot(N, V)), 4.0))) * ao;
+
+  let ambShare = wcSat(wcLuma(am) / max(wcLuma(c), 1e-5)) * 0.6;
+  var fo: FO;
+  fo.color = vec4f(fjordFog(c, P), 1.0);
+  fo.vel = vec4f(wcVel(i.cur, i.prv), VEL_SPRAY_TAG, ambShare);
+  return fo;
+}
+
+// =============================================================================
+// LAYER 5: 42,000+ INSTANCED 3D ALPINE GRASS TUFTS (fsLeaf)
+// =============================================================================
+@fragment
+fn fsLeaf(i: IOut) -> FO {
+  wcFragPx = i.pos.xy;
+  let P = i.P;
+  let toCam = F.camPos.xyz - P;
+  let dist = length(toCam);
+  let V = toCam / max(dist, 1e-4);
+  let L = F.sunDir.xyz;
+  let E = F.sunE.rgb;
+  let seed = i.sd.x;
+  let hFrac = wcSat(i.a.x);
+  let r = i.a.y;
+
+  // Nordic alpine straw, olive-heath, bleached seed tips in natural drifts
+  let dr = wcVn2(P.xy * 0.14 + vec2f(3.0));
+  let mo = wcVn2(P.xy * 0.45 + vec2f(20.0));
+  let gp = wcVn2(P.xy * 0.068 + vec2f(41.0, 7.0));
+  var alb = mix(vec3f(0.42, 0.39, 0.31), vec3f(0.28, 0.27, 0.20), seed);
+  alb = mix(alb, vec3f(0.32, 0.30, 0.23), smoothstep(0.38, 0.72, dr) * 0.82);
+  alb = mix(alb, vec3f(0.18, 0.22, 0.11), smoothstep(0.48, 0.80, gp) * (0.45 + 0.35 * seed));
+  let nf = smoothstep(4.0, 22.0, dist);
+  alb = mix(alb, vec3f(0.54, 0.50, 0.42), step(0.80, r) * mix(0.82, 0.35, nf) * smoothstep(0.45, 0.95, hFrac));
+  alb = mix(alb, vec3f(0.24, 0.16, 0.09), step(r, 0.12) * 0.62);
+  alb = mix(alb, vec3f(0.16, 0.19, 0.09), smoothstep(0.60, 0.85, mo) * (1.0 - 0.72 * hFrac) * 0.75);
+
+  let tuft = wcVn2(P.xy * 2.2 + vec2f(7.0)) * 0.62 + wcVn2(P.xy * 5.7 + vec2f(3.0)) * 0.38;
+  alb *= mix(0.74 + 0.50 * fract(r * 17.3), 0.96, nf * 0.72)
+       * mix(1.0, mix(0.38, 1.42, smoothstep(0.28, 0.70, tuft)), smoothstep(2.0, 10.0, dist) * mix(0.92, 0.58, hFrac))
+       * mix(vec3f(0.52, 0.52, 0.45), vec3f(1.05), smoothstep(0.0, 0.55, hFrac));
+
+  // Gust sheen brightness shift as bent blades show pale underside
+  alb *= 1.0 + (i.sd.z - 0.30) * 0.42 * smoothstep(0.15, 0.75, hFrac);
+
+  let ff = smoothstep(10.0, 48.0, dist);
+  let ao = mix(0.25 + 0.75 * smoothstep(0.0, 0.75, hFrac), 0.72, ff * 0.70);
+  let N = normalize(mix(normalize(i.N), vec3f(0.0, 0.0, 1.0), max(ff * 0.6, nf * 0.45)));
+  let nl = dot(N, L);
+  let sh = shadowWorld(P, vec3f(0.0, 0.0, 1.0), i.light.w) * wcPilotCast(P);
+
+  let baseAmb = select(wcEnvIrrad(normalize(N + vec3f(0.0, 0.0, 0.7))), i.light.rgb, wcLuma(i.light.rgb) > 0.005);
+  let am = alb * lift(baseAmb, P, N, sh) * ao;
+  let tr = alb * vec3f(1.05, 0.99, 0.86);
+  var c = (alb * wcSat(nl * 0.8 + 0.2) + tr * wcSat(-nl * 0.8 + 0.2) * 1.05 + tr * 0.45 * pow(wcSat(dot(-V, L)), 6.0))
+        * WC_INV_PI * E * sh * mix(0.35, 1.0, ao) + am;
+  c += vec3f(0.04) * pow(1.0 - abs(dot(N, V)), 4.0) * E * 0.10 * sh * (1.0 - ff);
+
+  let ambShare = wcSat(wcLuma(am) / max(wcLuma(c), 1e-5)) * 0.6;
+  var fo: FO;
+  fo.color = vec4f(fjordFog(c, P), 1.0);
+  fo.vel = vec4f(wcVel(i.cur, i.prv), 0.72 * (1.0 - 0.35 * wcClose(P)), ambShare);
+  return fo;
+}
+
+// =============================================================================
+// LAYER 6: SHUTTER-INTEGRATED CROSS-CANYON WARNING STEEL CABLES (vsWire/fsWire)
+// Vertex (40 B): p.xyz, tangent.xyz, a(uAlong, sagFrac, kind, signedRadiusM)
+// =============================================================================
+struct WireVIn {
+  @location(0) p: vec3f,
+  @location(1) tangent: vec3f,
+  @location(2) a: vec4f,
+};
+struct WireOut {
+  @builtin(position) pos: vec4f,
+  @location(0) P: vec3f,
+  @location(1) T: vec3f,
+  @location(2) s: f32,
+  @location(3) k: vec3f, // x = half-width px, y = coverage energy, z = uAlong
+};
+
+@vertex
+fn vsWire(v: WireVIn) -> WireOut {
+  let e = F.camPos.xyz - v.p;
+  let dist = length(e);
+  let A = F.vpNoJitter * vec4f(v.p, 1.0);
+  let B = F.vpPrev * vec4f(v.p, 1.0);
+  let T = normalize(v.tangent + vec3f(1e-5, 0.0, 0.0));
+  let C = F.vpNoJitter * vec4f(v.p + T * 0.5, 1.0);
+  let u = max(A.w, 0.08) * F.camRight.w;
+  var motionPx = 0.0;
+  if (A.w > 0.3 && B.w > 0.3 && C.w > 0.3) {
+    let d = (A.xy / A.w - B.xy / B.w) * F.res.xy * 0.5 * F.time.z;
+    let tg = (C.xy / C.w - A.xy / A.w) * F.res.xy;
+    motionPx = min(abs(d.x * tg.y - d.y * tg.x) / max(length(tg), 1e-4), 60.0);
+  }
+  let truePxHalfW = abs(v.a.w) / max(u, 1e-6);
+  let H = max(max(truePxHalfW, motionPx * 0.5), 0.45);
+  let W = H + 1.5;
+  let sgn = select(-1.0, 1.0, v.a.w >= 0.0);
+  let side = normalize(cross(T, e) + vec3f(0.0, 0.0, 1e-5));
+  let wp = v.p + side * sgn * W * u;
+
+  var o: WireOut;
+  o.pos = F.vpNoJitter * vec4f(wp, 1.0);
+  o.P = v.p;
+  o.T = T;
+  o.s = sgn * W;
+  o.k = vec3f(H, min(truePxHalfW / H, 1.0) * exp(-dist * 0.0014), v.a.x);
+  return o;
+}
+
+@fragment
+fn fsWire(i: WireOut) -> FO {
+  wcFragPx = i.pos.xy;
+  let s = abs(i.s);
+  let cov = smoothstep(-1.5, 1.5, i.k.x - s) - smoothstep(-1.5, 1.5, -i.k.x - s);
+  let rawAlpha = wcSat(cov * i.k.y * min(1.4 / max(2.0 * i.k.x, 0.45), 1.6));
+  // Perceptual gamma-weighted coverage so thin cables never crawl into beads
+  let alpha = wcSat(1.0 - pow(1.0 - 0.82 * rawAlpha, 1.65));
+  if (alpha < 0.004) { discard; }
+
+  let V = normalize(F.camPos.xyz - i.P);
+  let L = F.sunDir.xyz;
+  let T = normalize(i.T);
+  // Cylindrical wire normal facing camera/sun
+  let N = normalize(V - T * dot(V, T) + vec3f(0.0, 0.0, 1e-4));
+  let H = normalize(V + L);
+  let th = dot(T, H);
+  let spec = pow(sqrt(max(1.0 - th * th, 0.0)), 28.0) * 0.55;
+  let sh = shadowWorld(i.P, N, 1.0);
+  let steel = vec3f(0.045, 0.048, 0.054);
+  let col = (steel * WC_INV_PI * (0.35 + 0.65 * wcSat(dot(N, L))) + vec3f(0.45, 0.46, 0.48) * spec) * F.sunE.rgb * sh
+          + steel * wcEnvIrrad(N) * 0.9;
+  let fogged = fjordFog(col, i.P);
+
+  var o: FO;
+  o.color = vec4f(fogged * alpha, alpha);
+  o.vel = vec4f(0.0, 0.0, 1.0, 0.0);
+  return o;
+}
+
+// =============================================================================
+// FJORD SEA (Z = 0)
+// =============================================================================
 struct SOut {
   @builtin(position) pos: vec4f,
   @location(0) P: vec3f,
@@ -296,20 +1085,12 @@ fn vsSea(@builtin(vertex_index) vi: u32) -> SOut {
 }
 
 fn wcSeaStack(k: u32) -> vec4f {
-  var s = 3320.0;
-  var o = -74.0;
-  var r = 28.0;
-  var h = 92.0;
-  if (k == 1u) {
-    s = 3580.0; o = 92.0; r = 35.0; h = 118.0;
-  } else if (k == 2u) {
-    s = 3860.0; o = -115.0; r = 44.0; h = 134.0;
-  } else if (k == 3u) {
-    s = 4060.0; o = 68.0; r = 22.0; h = 64.0;
-  }
+  var s = 3320.0; var o = -74.0; var r = 28.0; var h = 92.0;
+  if (k == 1u) { s = 3580.0; o = 92.0; r = 35.0; h = 118.0; }
+  else if (k == 2u) { s = 3860.0; o = -115.0; r = 44.0; h = 134.0; }
+  else if (k == 3u) { s = 4060.0; o = 68.0; r = 22.0; h = 64.0; }
   return vec4f(wcSpineX(s) + o, s, r, h);
 }
-// ray vs tapered vertical stack cylinder -> occlusion 0..1
 fn wcRayStack(P: vec3f, D: vec3f, st: vec4f) -> f32 {
   let rad = st.z * 0.85;
   let oc = P.xy - st.xy;
@@ -341,7 +1122,6 @@ fn fsSea(i: SOut) -> FO {
   let gustN = wcFb2(P.xy * 0.0035 + wind * t * 0.045);
   let gust = wcSat(wcSat((gustN - 0.42) * 2.2) * (0.35 + 0.65 * storm) + F.reserved[1].z);
 
-  // 3-octave scrolling wave spectrum (tGroundN layer 6: rg slope, b height)
   let s0 = 1.0 / 42.0;
   let s1 = 1.0 / 13.0;
   let s2 = 1.0 / 3.7;
@@ -352,18 +1132,16 @@ fn fsSea(i: SOut) -> FO {
   let w0 = textureSampleGrad(tGroundN, sW, uv0, 6, dXx * s0, dXy * s0);
   let w1 = textureSampleGrad(tGroundN, sW, uv1, 6, r1 * dXx * s1, r1 * dXy * s1);
   let w2 = textureSampleGrad(tGroundN, sW, uv2, 6, dXx * s2, dXy * s2);
-  // distance-adaptive octave fade (footprint vs wavelength)
   let f0 = 1.0 - smoothstep(42.0 * 0.06, 42.0 * 0.5, foot);
   let f1 = 1.0 - smoothstep(13.0 * 0.06, 13.0 * 0.5, foot);
   let f2 = 1.0 - smoothstep(3.7 * 0.06, 3.7 * 0.5, foot);
-  let calm = mix(0.55, 1.25, gust);
-  let a0 = 0.28 * calm;
-  let a1 = 0.20 * calm;
-  let a2 = 0.12 * calm;
+  let calmS = mix(0.55, 1.25, gust);
+  let a0 = 0.28 * calmS;
+  let a1 = 0.20 * calmS;
+  let a2 = 0.12 * calmS;
   let sl0 = (w0.xy * 2.0 - 1.0) * a0;
   let sl1 = transpose(r1) * ((w1.xy * 2.0 - 1.0) * a1);
   let sl2 = (w2.xy * 2.0 - 1.0) * a2;
-  // analytic cross-swell sets rolling in from the open sea
   let d1 = normalize(vec2f(-0.18, -1.0));
   let d2 = normalize(vec2f(0.55, -0.83));
   let k1 = WC_TAU / 96.0;
@@ -374,14 +1152,12 @@ fn fsSea(i: SOut) -> FO {
   let A2 = 0.25 * (0.6 + storm);
   let swell = d1 * (A1 * k1 * cos(ph1)) + d2 * (A2 * k2 * cos(ph2));
   let slope = swell + sl0 * f0 + sl1 * f1 + sl2 * f2;
-  let height = A1 * sin(ph1) + A2 * sin(ph2) + (w0.z - 0.5) * 0.9 * calm + (w1.z - 0.5) * 0.5 * calm;
-  // filtered (lost) slope variance -> roughness
+  let height = A1 * sin(ph1) + A2 * sin(ph2) + (w0.z - 0.5) * 0.9 * calmS + (w1.z - 0.5) * 0.5 * calmS;
   let lostVar = ((1.0 - f0) * a0 * a0 + (1.0 - f1) * a1 * a1 + (1.0 - f2) * a2 * a2) * 0.33;
   let rough = clamp(sqrt(0.045 * 0.045 + 2.0 * lostVar), 0.04, 0.5);
   let N = normalize(vec3f(-slope, 1.0));
 
-  // wind-gust whitecaps + shoreline surf
-  let crest = smoothstep(0.55, 1.05, height / max(0.9 * calm + A1, 0.1) + 0.35 * (w2.z - 0.5));
+  let crest = smoothstep(0.55, 1.05, height / max(0.9 * calmS + A1, 0.1) + 0.35 * (w2.z - 0.5));
   var foam = crest * smoothstep(0.25, 0.85, gust) * (0.55 + 0.45 * wcVn2(P.xy * 0.9 + vec2f(t * 0.3)));
   let su = wcTrackSU(P);
   let dShore = wcHalfWidth(su.x) * 0.88 - abs(su.y);
@@ -403,7 +1179,7 @@ fn fsSea(i: SOut) -> FO {
 
   let nv = max(dot(N, V), 1e-3);
   let Fr = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
-  let skyA = wcSkyAmb();
+  let skyA = wcEnvIrrad(vec3f(0.0, 0.0, 1.0));
   var env = wcCanyonEnv(R, rough, P);
   env = mix(env, vec3f(0.09, 0.08, 0.07) * (F.sunE.rgb * 0.08 + skyA * 0.3), stackHit);
   let sh = shadowWorld(P, vec3f(0.0, 0.0, 1.0), 1.0) * stackSun * wcPilotCast(P);
@@ -421,7 +1197,9 @@ fn fsSea(i: SOut) -> FO {
   return o;
 }
 
-// ---------------------------------------------------------------- waterfalls
+// =============================================================================
+// WATERFALLS
+// =============================================================================
 struct WfOut {
   @builtin(position) pos: vec4f,
   @location(0) P: vec3f,
@@ -452,7 +1230,6 @@ fn vsWaterfall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     o.flow = 0.0;
     return o;
   }
-  // launch outward from the wall toward the canyon centre, then fall
   let sTop = top.y;
   var outward = vec2f(wcSpineX(sTop) - top.x, 0.0);
   outward = select(vec2f(1.0, 0.0), normalize(outward), abs(outward.x) > 1e-3);
@@ -468,7 +1245,6 @@ fn vsWaterfall(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
   return o;
 }
 
-// spectral hue for the mist-bow (x: 0 = inner violet .. 1 = outer red)
 fn wcSpectrum(x: f32) -> vec3f {
   let r = wcSat(1.5 - abs(x - 1.0) * 3.0);
   let g = wcSat(1.5 - abs(x - 0.55) * 3.0);
@@ -495,8 +1271,7 @@ fn fsWaterfall(i: WfOut) -> FO {
   let L = F.sunDir.xyz;
   let mu = dot(-V, L);
   let sh = shadowWorld(P, V, 1.0);
-  var col = (F.sunE.rgb * sh * (0.12 + 1.6 * wcHG(mu, 0.6)) + wcSkyAmb() * 0.9) * vec3f(0.92, 0.95, 1.0) * 0.8;
-  // primary rainbow at ~42 deg from the antisolar point
+  var col = (F.sunE.rgb * sh * (0.12 + 1.6 * wcHG(mu, 0.6)) + wcEnvIrrad(vec3f(0.0, 0.0, 1.0)) * 0.9) * vec3f(0.92, 0.95, 1.0) * 0.8;
   let ang = acos(clamp(dot(-V, -L), -1.0, 1.0));
   let bow = exp(-pow((ang - 0.7330) / 0.016, 2.0));
   col += F.sunE.rgb * sh * mist * bow * wcSpectrum(wcSat((ang - 0.7068) / 0.0524)) * 0.08;
@@ -505,9 +1280,10 @@ fn fsWaterfall(i: WfOut) -> FO {
   o.vel = vec4f(0.0, 0.0, VEL_SPRAY_TAG, 0.0);
   return o;
 }
-const VEL_SPRAY_TAG: f32 = 0.970;
 
-// -------------------------------------------------------------------- birds
+// =============================================================================
+// BIRDS
+// =============================================================================
 struct BOut {
   @builtin(position) pos: vec4f,
   @location(0) P: vec3f,
@@ -525,12 +1301,12 @@ struct WcBird {
 };
 
 var<private> WC_BIRD_IDX: array<u32, 39> = array<u32, 39>(
-  0u, 2u, 1u, 0u, 1u, 3u,          // head
-  1u, 2u, 5u, 1u, 5u, 3u,          // back
-  2u, 4u, 5u, 3u, 5u, 4u,          // belly
-  5u, 6u, 7u,                      // tail fan
-  2u, 8u, 12u, 2u, 12u, 5u, 8u, 10u, 12u,   // left wing
-  3u, 13u, 9u, 3u, 5u, 13u, 9u, 13u, 11u);  // right wing
+  0u, 2u, 1u, 0u, 1u, 3u,
+  1u, 2u, 5u, 1u, 5u, 3u,
+  2u, 4u, 5u, 3u, 5u, 4u,
+  5u, 6u, 7u,
+  2u, 8u, 12u, 2u, 12u, 5u, 8u, 10u, 12u,
+  3u, 13u, 9u, 3u, 5u, 13u, 9u, 13u, 11u);
 
 fn wcBirdPose(ii: u32, t: f32) -> WcBird {
   let fi = f32(ii);
@@ -591,7 +1367,7 @@ fn vsBird(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> B
 fn fsBird(i: BOut) -> FO {
   wcFragPx = i.pos.xy;
   let P = i.P;
-  var N = normalize(cross(dpdx(P), dpdy(P)));
+  var N = normalize(cross(dpdx(P), dpdy(P)) + vec3f(0.0, 0.0, 1e-5));
   let V = normalize(F.camPos.xyz - P);
   if (dot(N, V) < 0.0) { N = -N; }
   let L = F.sunDir.xyz;
@@ -602,7 +1378,7 @@ fn fsBird(i: BOut) -> FO {
   let sh = shadowWorld(P, N, 1.0);
   let nl = wcSat(dot(N, L));
   let trans = wcSat(dot(-N, L)) * pow(wcSat(dot(-V, L)), 3.0) * 0.35;
-  var c = F.sunE.rgb * sh * alb * WC_INV_PI * (nl + trans) + alb * wcSkyAmb() * 0.8;
+  var c = F.sunE.rgb * sh * alb * WC_INV_PI * (nl + trans) + alb * wcEnvIrrad(N) * 0.85;
   c = fjordFog(c, P);
   var o: FO;
   o.color = vec4f(c, 1.0);
@@ -610,7 +1386,9 @@ fn fsBird(i: BOut) -> FO {
   return o;
 }
 
-// ---------------------------------------------------------------------- sky
+// =============================================================================
+// SKY (reverse-Z far plane)
+// =============================================================================
 struct SkOut {
   @builtin(position) pos: vec4f,
   @location(0) ndc: vec2f,
@@ -621,7 +1399,7 @@ fn vsSky(@builtin(vertex_index) vi: u32) -> SkOut {
   let x = f32((vi << 1u) & 2u) * 2.0 - 1.0;
   let y = f32(vi & 2u) * 2.0 - 1.0;
   var o: SkOut;
-  o.pos = vec4f(x, y, 0.0, 1.0);     // reverse-Z far plane
+  o.pos = vec4f(x, y, 0.0, 1.0);
   o.ndc = vec2f(x, y);
   return o;
 }
@@ -633,7 +1411,6 @@ fn fsSky(i: SkOut) -> FO {
   let th = F.camFwd.w;
   let d = normalize(F.camFwd.xyz + F.camRight.xyz * (i.ndc.x * th * asp) + F.camUp.xyz * (i.ndc.y * th));
   var c = sky(d);
-  // solar disc with limb darkening (capped for fp16)
   let mu = dot(d, F.sunDir.xyz);
   let rad = 0.00465;
   let cr = cos(rad);
@@ -643,7 +1420,6 @@ fn fsSky(i: SkOut) -> FO {
     let disc = F.sunE.rgb / (WC_PI * rad * rad) * ld * F.sunDir.w;
     c += min(disc, vec3f(30000.0)) * smoothstep(1.0, 0.9, r);
   }
-  // low sea mist / haze toward the horizon
   let far = F.camPos.xyz + d * 6000.0;
   c = fjordFog(c, far);
   var o: FO;

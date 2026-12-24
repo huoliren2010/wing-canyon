@@ -265,3 +265,98 @@ export class Sheet {
     return { data: this.out, count: this.triCount > 0 ? 1 : 0 };
   }
 }
+
+// Static range bounds for the baker's s-sorted instances. Each successive row
+// encloses twice as many bins. Two overlapping power-of-two boxes then bound
+// ANY slice in constant time, with no per-frame walk over bins or instances.
+export class InstanceBins {
+  constructor(bins, data, first, radius, origin, step) {
+    this.bins = bins && bins.length >= 2 ? bins : [0, 0];
+    this.first = first | 0;
+    this.origin = Number.isFinite(origin) ? origin : 0;
+    this.step = step > 0 ? step : 20;
+    const n = Math.max(0, this.bins.length - 1);
+    const base = new Float32Array(6 * n);
+    const maxInst = data ? Math.floor(data.length / 12) : 0;
+    for (let b = 0; b < n; ++b) {
+      const o = 6 * b;
+      base[o] = base[o + 1] = base[o + 2] = Infinity;
+      base[o + 3] = base[o + 4] = base[o + 5] = -Infinity;
+      const i0 = Math.max(0, this.first + this.bins[b]);
+      const i1 = Math.min(maxInst, this.first + this.bins[b + 1]);
+      for (let i = i0; i < i1; ++i) {
+        const k = i * 12;
+        // Allow wind displacement outside the static rotated mesh sphere.
+        const r = radius * Math.abs(data[k + 3]) + 2.5;
+        for (let j = 0; j < 3; ++j) {
+          base[o + j] = Math.min(base[o + j], data[k + j] - r);
+          base[o + j + 3] = Math.max(base[o + j + 3], data[k + j] + r);
+        }
+      }
+    }
+    this.rows = [base];
+    for (let span = 2; span <= n; span *= 2) {
+      const prev = this.rows[this.rows.length - 1];
+      const row = new Float32Array(6 * (n - span + 1));
+      for (let i = 0; i < row.length; i += 6) {
+        const end = i + 3 * span;
+        for (let j = 0; j < 3; ++j) {
+          row[i + j] = Math.min(prev[i + j], prev[end + j]);
+          row[i + j + 3] = Math.max(prev[i + j + 3], prev[end + j + 3]);
+        }
+      }
+      this.rows.push(row);
+    }
+  }
+
+  // Half-open bin boundaries, rounded outwards to prevent holes at LOD changes.
+  boundary(s, upper = false) {
+    const f = (s - this.origin) / this.step;
+    return Math.max(0, Math.min(this.bins.length - 1, upper ? Math.ceil(f) : Math.floor(f)));
+  }
+
+  visible(see, lo, hi) {
+    const maxB = this.bins.length - 1;
+    const a = lo < 0 ? 0 : lo;
+    const b = hi > maxB ? maxB : hi;
+    if (b <= a || this.bins[b] <= this.bins[a]) return false;
+    if (!see) return true;
+    const level = 31 - Math.clz32(b - a);
+    const row = this.rows[level];
+    if (!row || row.length === 0) return false;
+    const i = a * 6, j = (b - (1 << level)) * 6;
+    const x = Math.min(row[i], row[j]), y = Math.min(row[i + 1], row[j + 1]), z = Math.min(row[i + 2], row[j + 2]);
+    const mx = Math.max(row[i + 3], row[j + 3]), my = Math.max(row[i + 4], row[j + 4]), mz = Math.max(row[i + 5], row[j + 5]);
+    if (!Number.isFinite(x) || !Number.isFinite(mx)) return false;
+    const dx = (mx - x) * 0.5, dy = (my - y) * 0.5, dz = (mz - z) * 0.5;
+    return see.sphere(x + dx, y + dy, z + dz, Math.hypot(dx, dy, dz));
+  }
+
+  // Emit up to 3 contiguous [lod, firstInstance, instanceCount] slices in O(1)
+  // with zero per-frame allocations (writes into `out` Int32Array of length >= 9).
+  slices(see, camS, backDist, cullDist, lodDist, hasLod1, out) {
+    const b0 = this.boundary(camS - backDist, false);
+    const b1 = this.boundary(camS + cullDist, true);
+    if (b1 <= b0 || this.bins[b1] <= this.bins[b0]) return 0;
+    let n = 0;
+    const push = (lod, lo, hi) => {
+      if (hi <= lo) return;
+      const c = this.bins[hi] - this.bins[lo];
+      if (c <= 0 || !this.visible(see, lo, hi)) return;
+      out[n * 3] = lod;
+      out[n * 3 + 1] = this.first + this.bins[lo];
+      out[n * 3 + 2] = c;
+      n++;
+    };
+    if (hasLod1 && lodDist > 0 && lodDist < cullDist) {
+      const n0 = Math.max(b0, Math.min(b1, this.boundary(camS - Math.min(backDist, lodDist), false)));
+      const n1 = Math.max(n0, Math.min(b1, this.boundary(camS + lodDist, true)));
+      push(1, b0, n0);
+      push(0, n0, n1);
+      push(1, n1, b1);
+    } else {
+      push(0, b0, b1);
+    }
+    return n;
+  }
+}

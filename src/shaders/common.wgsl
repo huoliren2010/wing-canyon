@@ -467,29 +467,33 @@ fn wcOD(z0: f32, z1: f32, d: f32, H: f32) -> f32 {
   if (abs(dz) < 1e-3 * H) { return d * exp(-0.5 * (z0 + z1) / H); }
   return d * H * (exp(-z0 / H) - exp(-z1 / H)) / dz;
 }
-// Rayleigh + forward Mie (g = 0.76) + low sea mist (H = 38 m) near Z = 0
+// Keep the first 0..140 m crystal clear (<1.5% extinction at 100 m) so nearby
+// cliff walls, trees, and pilot keep deep photographic contrast. Over 250..9000 m
+// blend directional anisotropic Mie sunset glow toward the low sun with crisp
+// Nordic Rayleigh blue-slate away from it, anchored to the baked HDR sky horizon,
+// plus a gentle low sea mist right above Z = 0..45 m across the distant bay.
 fn fjordFog(c: vec3f, P: vec3f) -> vec3f {
-  let O = F.camPos.xyz;
-  let Dv = P - O;
-  let dist = length(Dv);
-  if (dist < 0.5) { return c; }
-  let V = Dv / dist;
-  let storm = F.weather.z;
-  let z0 = max(O.z, -5.0);
-  let z1 = max(P.z, -5.0);
-  let bR = vec3f(5.8e-6, 13.5e-6, 33.1e-6) * 2.2;
-  let bM = 2.2e-5 * (1.0 + 2.5 * storm);
-  let bS = 9.0e-4 * (0.35 + 1.6 * storm);
-  let odR = wcOD(z0, z1, dist, 8000.0);
-  let odM = wcOD(z0, z1, dist, 1100.0);
-  let odS = wcOD(max(z0, 0.0), max(z1, 0.0), dist, 38.0);
-  let ext = bR * odR + vec3f(bM * 1.11 * odM + bS * odS);
-  let T = exp(-ext);
-  let mu = dot(V, F.sunDir.xyz);
-  let phR = 0.0596831 * (1.0 + mu * mu);
-  let sunL = F.sunE.rgb * F.sunDir.w;
-  let scSun = sunL * (bR * odR * phR + vec3f(bM * odM * wcHG(mu, 0.76) + bS * odS * wcHG(mu, 0.45)));
-  let scAmb = wcSkyAmb() * (bR * odR + vec3f(bM * odM + bS * odS)) * 0.25;
-  let insc = (scSun + scAmb) * (vec3f(1.0) - T) / max(ext, vec3f(1e-7));
-  return c * T + insc;
+  let ray = P - F.camPos.xyz;
+  let d = length(ray);
+  if (d <= 125.0) { return c; }
+  let dir = ray / d;
+  let rangeM = max(d - 125.0, 0.0) * smoothstep(125.0, 270.0, d);
+  let storm = wcSat(F.weather.z);
+  let a = max(F.camPos.z + dir.z * 125.0, 0.0);
+  let b = max(P.z, 0.0);
+  let rayleigh = 0.000084 * wcOD(a, b, rangeM, 8200.0);
+  let mie = (0.000072 + 0.000165 * storm) * wcOD(a, b, rangeM, 1850.0);
+  let sea = smoothstep(450.0, 1450.0, d) * (1.0 - smoothstep(0.0, 45.0, b))
+          * min(0.42, wcOD(a, b, rangeM, 32.0) * 0.00024);
+  let mu = clamp(dot(dir, F.sunDir.xyz), -1.0, 1.0);
+  let forward = wcHG(mu, 0.76);
+  let hzSky = sky(normalize(vec3f(dir.xy, max(dir.z, 0.018))));
+  let hzLum = wcLuma(hzSky);
+  let slate = mix(vec3f(0.34, 0.49, 0.72), hzLum * vec3f(0.84, 0.98, 1.22), 0.55) * (0.82 + 0.18 * mu * mu);
+  let sunGlow = F.sunE.rgb * F.sunDir.w * (0.36 * forward / (1.0 + forward) + 0.052 * pow(max(mu, 0.0), 6.0));
+  let sunset = mix(vec3f(0.56, 0.54, 0.54), hzSky, 0.50) + sunGlow;
+  let mistCol = mix(vec3f(0.66, 0.74, 0.80), hzSky * vec3f(0.96, 1.0, 1.04), 0.50);
+  let tau = rayleigh + mie + sea;
+  let air = (slate * rayleigh + sunset * mie + mistCol * sea) / max(tau, 1e-8);
+  return mix(c, air, 1.0 - exp(-tau));
 }

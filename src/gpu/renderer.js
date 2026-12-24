@@ -25,9 +25,9 @@
 //              world?{bin,json}|{vertices,indices}, probes?, runId? }
 //    Everything missing falls back to deterministic procedural content.
 
-import { FRAME_FLOATS, F_OFF, VEL_TAG, PILOT_BONES } from '../contracts.js';
+import { FRAME_FLOATS, F_OFF, VEL_TAG, PILOT_BONES, G1_WORLD_V2_BINDINGS, V2_PROTO_KIND, V2_STRIDES } from '../contracts.js';
 import { createTrack, RUN_CONFIGS, idealFlightZ } from '../track_path.js';
-import { See, Sheet } from '../cull/see.js';
+import { See, Sheet, InstanceBins } from '../cull/see.js';
 
 const HDR_FORMAT = 'rgba16float';
 const VEL_FORMAT = 'rgba16float';
@@ -816,6 +816,89 @@ function bufferWithData(device, data, usage, label) {
   return b;
 }
 
+
+// ---------------------------------------------------------- v2 6-layer helpers
+function toUint8Bytes(bin) {
+  if (!bin) return null;
+  if (bin instanceof Uint8Array) return bin;
+  if (bin instanceof ArrayBuffer) return new Uint8Array(bin);
+  if (ArrayBuffer.isView(bin)) return new Uint8Array(bin.buffer, bin.byteOffset, bin.byteLength);
+  if (Array.isArray(bin)) {
+    const parts = bin.map(toUint8Bytes).filter(Boolean);
+    const total = parts.reduce((s, p) => s + p.byteLength, 0);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.byteLength; }
+    return out;
+  }
+  return null;
+}
+
+function sliceFloat32(bytes, byteOffset, floatCount) {
+  if (!bytes || floatCount <= 0) return new Float32Array(0);
+  const end = Math.min(bytes.byteLength, byteOffset + floatCount * 4);
+  if (end <= byteOffset) return new Float32Array(0);
+  const ab = bytes.buffer.slice(bytes.byteOffset + byteOffset, bytes.byteOffset + end);
+  return new Float32Array(ab);
+}
+
+function sliceIndicesU32(bytes, byteOffset, count, indexType = 'uint32') {
+  if (!bytes || count <= 0) return new Uint32Array(0);
+  const is16 = indexType === 'uint16' || indexType === 'u16';
+  const bpe = is16 ? 2 : 4;
+  const end = Math.min(bytes.byteLength, byteOffset + count * bpe);
+  if (end <= byteOffset) return new Uint32Array(0);
+  const ab = bytes.buffer.slice(bytes.byteOffset + byteOffset, bytes.byteOffset + end);
+  return is16 ? Uint32Array.from(new Uint16Array(ab)) : new Uint32Array(ab);
+}
+
+function classifyProtoCategory(name, desc, verts) {
+  let hasFoliage = false;
+  let hasBark = false;
+  let firstKind = null;
+  const stride = V2_STRIDES.PROTO_VERT_FLOATS;
+  const nv = (verts.length / stride) | 0;
+  for (let i = 0; i < nv; i++) {
+    const k = verts[i * stride + 8];
+    if (firstKind === null) firstKind = k;
+    if (k >= 9.5 && k < 19.5) hasFoliage = true;
+    else if (k >= 19.5) hasBark = true;
+  }
+  const rawKind = desc?.kindCode ?? desc?.kind;
+  if (typeof rawKind === 'string') {
+    const s = rawKind.toLowerCase();
+    if (/tree|foliage|shrub|pine|fir|bush/.test(s)) return { category: 'tree', hasFoliage: true };
+    if (/grass|leaf|tuft/.test(s)) return { category: 'leaf', hasFoliage: false };
+    if (/bark|trunk/.test(s)) return { category: 'bark', hasFoliage: false };
+    if (/cliff|overhang|crag/.test(s)) return { category: 'cliff', hasFoliage: false };
+    if (/boulder|rock|stone|talus/.test(s)) return { category: 'rock', hasFoliage: false };
+    if (/misc|prop|wood|steel|paint|windsock|sign|boat|platform|pier|marker/.test(s)) return { category: 'misc', hasFoliage: false };
+  }
+  const k = typeof rawKind === 'number' ? rawKind : (firstKind ?? 0);
+  if (hasFoliage || (k >= 9.5 && k < 19.5)) return { category: 'tree', hasFoliage: true };
+  if (Math.abs(k - V2_PROTO_KIND.GRASS) < 0.25) return { category: 'leaf', hasFoliage: false };
+  if (hasBark || k >= 19.5) return { category: 'bark', hasFoliage: false };
+  if (Math.abs(k - V2_PROTO_KIND.CLIFF) < 0.25) return { category: 'cliff', hasFoliage: false };
+  if (Math.abs(k - V2_PROTO_KIND.BOULDER) < 0.25) return { category: 'rock', hasFoliage: false };
+  if (/cliff|crag/i.test(name)) return { category: 'cliff', hasFoliage: false };
+  if (/boulder|rock|stone/i.test(name)) return { category: 'rock', hasFoliage: false };
+  if (/pine|fir|tree|shrub/i.test(name)) return { category: 'tree', hasFoliage: true };
+  if (/grass|tuft/i.test(name)) return { category: 'leaf', hasFoliage: false };
+  return { category: 'misc', hasFoliage: false };
+}
+
+function defaultGroupParams(cat) {
+  switch (cat) {
+    case 'cliff': return { cullDist: 2600, backDist: 120, lodDist: 220, castShadow: true };
+    case 'rock':  return { cullDist: 950,  backDist: 80,  lodDist: 130, castShadow: true };
+    case 'misc':  return { cullDist: 1600, backDist: 90,  lodDist: 180, castShadow: true };
+    case 'tree':  return { cullDist: 1400, backDist: 80,  lodDist: 160, castShadow: true };
+    case 'bark':  return { cullDist: 1200, backDist: 80,  lodDist: 150, castShadow: true };
+    case 'leaf':  return { cullDist: 160,  backDist: 35,  lodDist: 45,  castShadow: false };
+    default:      return { cullDist: 1200, backDist: 80,  lodDist: 150, castShadow: true };
+  }
+}
+
 // =================================================================== renderer
 export class WingRenderer {
   constructor() {
@@ -831,6 +914,22 @@ export class WingRenderer {
     this._wideDirty = true;
     this._ts = { names: [], free: [], busy: false };
     this._t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    this._v2Slices = new Int32Array(9);
+    this.v2 = {
+      tex: {},
+      protos: new Map(),
+      protoVB: null,
+      protoIB: null,
+      instVB: null,
+      groups: [],
+      byCategory: { cliff: [], rock: [], misc: [], bark: [], tree: [], leaf: [] },
+      wireVB: null,
+      wireIB: null,
+      wireIndexCount: 0,
+      _protoSrc: null,
+      _instSrc: null,
+      _wireSrc: null,
+    };
   }
 
   async init(canvas, assets = {}, postPipeline = null) {
@@ -862,6 +961,7 @@ export class WingRenderer {
     this._createPipelines();
     this._setupPilots(this.assets);
     this._createTimestamps();
+    if (this.assets.v2) this._setV2Assets(this.assets.v2, this.assets.textures || {});
     this.setRunAssets(this.assets.run || this.assets.runAssets || this.assets);
     if (this.post) await this.post.init(this.device, this.format);
     this._resize(true);
@@ -977,6 +1077,99 @@ export class WingRenderer {
       }
       d.queue.writeTexture({ texture: this.blueNoise }, data, { bytesPerRow: bw * 4, rowsPerImage: bh }, [bw, bh, 1]);
     }
+    this._setV2Textures(assets.v2 || {}, tx, true);
+  }
+
+  _uploadV2Tex2D(src, format, label, defaultRGBA) {
+    const d = this.device;
+    if (src && typeof src.createView === 'function') return { tex: src, owned: false };
+    const isImg = (o) => o && o.width && o.height && !o.data;
+    const T = GPUTextureUsage;
+    if (isImg(src)) {
+      const tex = d.createTexture({ label, size: [src.width, src.height], format, mipLevelCount: 1, usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
+      d.queue.copyExternalImageToTexture({ source: src }, { texture: tex }, [src.width, src.height]);
+      return { tex, owned: true };
+    }
+    if (src && src.data && src.width && src.height) {
+      const data = src.data instanceof Float32Array ? Uint16Array.from(src.data, toHalf) : src.data;
+      const fmt = data instanceof Uint16Array ? 'rgba16float' : format;
+      const bpp = fmt === 'rgba16float' ? 8 : 4;
+      const tex = d.createTexture({ label, size: [src.width, src.height], format: fmt, mipLevelCount: 1, usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
+      d.queue.writeTexture({ texture: tex }, data, { bytesPerRow: src.width * bpp, rowsPerImage: src.height }, [src.width, src.height, 1]);
+      return { tex, owned: true };
+    }
+    const tex = d.createTexture({ label: `${label}-dummy`, size: [1, 1], format, mipLevelCount: 1, usage: T.TEXTURE_BINDING | T.COPY_DST });
+    d.queue.writeTexture({ texture: tex }, new Uint8Array(defaultRGBA), { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 1]);
+    return { tex, owned: true };
+  }
+
+  _uploadV2TexArray(src, format, defaultLayers, label, defaultRGBA) {
+    const d = this.device;
+    if (src && typeof src.createView === 'function') return { tex: src, owned: false };
+    const isImg = (o) => o && o.width && o.height && !o.data;
+    let items = [];
+    let w = 4, h = 4, layers = defaultLayers;
+    if (Array.isArray(src) && src.length) {
+      items = src;
+      layers = src.length;
+      w = src[0].width || 4;
+      h = src[0].height || 4;
+    } else if (src && src.data && src.width && src.height) {
+      w = src.width; h = src.height;
+      layers = Math.max(1, src.layers || defaultLayers);
+      const per = w * h * 4;
+      for (let l = 0; l < layers; l++) items.push({ width: w, height: h, data: src.data.subarray(l * per, (l + 1) * per) });
+    } else if (isImg(src)) {
+      items = [src]; layers = 1; w = src.width; h = src.height;
+    }
+    const levels = Math.floor(Math.log2(Math.max(w, h))) + 1;
+    const T = GPUTextureUsage;
+    const tex = d.createTexture({ label, size: [w, h, layers], format, mipLevelCount: levels, usage: T.TEXTURE_BINDING | T.COPY_DST | T.RENDER_ATTACHMENT });
+    let fallbackBytes = null;
+    for (let l = 0; l < layers; l++) {
+      const s = items[l];
+      if (s && isImg(s)) {
+        d.queue.copyExternalImageToTexture({ source: s }, { texture: tex, origin: [0, 0, l] }, [Math.min(w, s.width), Math.min(h, s.height)]);
+      } else if (s && s.data) {
+        d.queue.writeTexture({ texture: tex, origin: [0, 0, l] }, s.data, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h, 1]);
+      } else {
+        if (!fallbackBytes) {
+          fallbackBytes = new Uint8Array(w * h * 4);
+          for (let p = 0; p < fallbackBytes.length; p += 4) fallbackBytes.set(defaultRGBA, p);
+        }
+        d.queue.writeTexture({ texture: tex, origin: [0, 0, l] }, fallbackBytes, { bytesPerRow: w * 4, rowsPerImage: h }, [w, h, 1]);
+      }
+    }
+    this._genMips(tex, format, layers, levels);
+    return { tex, owned: true };
+  }
+
+  _setV2Textures(v2 = {}, fallback = {}, createMissing = false) {
+    v2 = v2 || {};
+    const tx = v2.textures || v2;
+    const fb = fallback || {};
+    const specs = [
+      ['envPrefiltered', tx.envTex ?? tx.envPrefilteredTex ?? tx.envPrefilteredT ?? fb.envTex ?? fb.envPrefilteredTex, '2d', 'rgba8unorm', 1, [0, 0, 0, 0]],
+      ['cliffAlb', tx.cliffAlb ?? tx.cliffAlbArr ?? fb.cliffAlb ?? fb.cliffAlbArr, 'arr', 'rgba8unorm-srgb', 5, [118, 115, 110, 255]],
+      ['cliffNrm', tx.cliffNrm ?? tx.cliffNrmArr ?? fb.cliffNrm ?? fb.cliffNrmArr, 'arr', 'rgba8unorm', 5, [128, 128, 255, 255]],
+      ['propAlb', tx.propAlb ?? tx.propAlbArr ?? fb.propAlb ?? fb.propAlbArr, 'arr', 'rgba8unorm-srgb', 6, [112, 108, 102, 255]],
+      ['propNrm', tx.propNrm ?? tx.propNrmArr ?? fb.propNrm ?? fb.propNrmArr, 'arr', 'rgba8unorm', 6, [128, 128, 255, 255]],
+      ['foliageAlb', tx.foliageAlb ?? tx.foliageAlbArr ?? fb.foliageAlb ?? fb.foliageAlbArr, 'arr', 'rgba8unorm-srgb', 5, [52, 74, 44, 255]],
+      ['foliageNrm', tx.foliageNrm ?? tx.foliageNrmArr ?? fb.foliageNrm ?? fb.foliageNrmArr, 'arr', 'rgba8unorm', 5, [128, 128, 255, 255]],
+    ];
+    let dirty = false;
+    for (const [key, src, kind, fmt, layers, defRGBA] of specs) {
+      if (src == null && (!createMissing || this.v2.tex[key])) continue;
+      if (src != null && this.v2.tex[key]?.src === src) continue;
+      const prev = this.v2.tex[key];
+      if (prev?.owned) prev.tex?.destroy?.();
+      const up = kind === '2d'
+        ? this._uploadV2Tex2D(src, fmt, `v2-${key}`, defRGBA)
+        : this._uploadV2TexArray(src, fmt, layers, `v2-${key}`, defRGBA);
+      this.v2.tex[key] = { ...up, src };
+      dirty = true;
+    }
+    if (dirty && this.g1WorldLayout) this._createWorldV2BindGroup();
   }
 
   _setSky(sky, assets = {}) {
@@ -1023,6 +1216,18 @@ export class WingRenderer {
       ],
     });
     this.pdLayout = d.createBindGroupLayout({ label: 'PilotDraw', entries: [{ binding: 0, visibility: S.VERTEX | S.FRAGMENT, buffer: { type: 'uniform' } }] });
+    const B = G1_WORLD_V2_BINDINGS;
+    this.g1WorldLayout = d.createBindGroupLayout({
+      label: 'G1WorldV2', entries: [
+        { binding: B.envPrefilteredTex, visibility: S.VERTEX | S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: B.cliffAlbArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: B.cliffNrmArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: B.propAlbArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: B.propNrmArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: B.foliageAlbArr, visibility: S.VERTEX | S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: B.foliageNrmArr, visibility: S.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+      ],
+    });
     const ro = { type: 'read-only-storage' }, rw = { type: 'storage' };
     this.skinLayoutA = d.createBindGroupLayout({
       label: 'skinA', entries: [
@@ -1071,12 +1276,30 @@ export class WingRenderer {
     this.g0Scene = g0([v.shPilot, v.shNear, v.shWide]);
     // shadow passes must not sample the depth targets they render into
     this.g0Shadow = g0([v.shDummy, v.shDummy, v.shDummy]);
+    if (this.g1WorldLayout) this._createWorldV2BindGroup();
+  }
+
+  _createWorldV2BindGroup() {
+    const d = this.device, B = G1_WORLD_V2_BINDINGS, T = this.v2.tex;
+    this.g1WorldBG = d.createBindGroup({
+      label: 'g1WorldV2',
+      layout: this.g1WorldLayout,
+      entries: [
+        { binding: B.envPrefilteredTex, resource: T.envPrefiltered.tex.createView() },
+        { binding: B.cliffAlbArr, resource: T.cliffAlb.tex.createView({ dimension: '2d-array' }) },
+        { binding: B.cliffNrmArr, resource: T.cliffNrm.tex.createView({ dimension: '2d-array' }) },
+        { binding: B.propAlbArr, resource: T.propAlb.tex.createView({ dimension: '2d-array' }) },
+        { binding: B.propNrmArr, resource: T.propNrm.tex.createView({ dimension: '2d-array' }) },
+        { binding: B.foliageAlbArr, resource: T.foliageAlb.tex.createView({ dimension: '2d-array' }) },
+        { binding: B.foliageNrmArr, resource: T.foliageNrm.tex.createView({ dimension: '2d-array' }) },
+      ],
+    });
   }
 
   _createPipelines() {
     const d = this.device, M = this.modules;
     const pl = (layouts) => d.createPipelineLayout({ bindGroupLayouts: layouts });
-    const g0pl = pl([this.g0Layout]), pilotPl = pl([this.g0Layout, this.pdLayout]);
+    const worldPl = pl([this.g0Layout, this.g1WorldLayout]), pilotPl = pl([this.g0Layout, this.pdLayout]);
     this.pipes = {};
     this.pipes.csSkin = d.createComputePipeline({ label: 'csSkin', layout: pl([this.skinLayoutA]), compute: { module: M.skin, entryPoint: 'csSkin' } });
     this.pipes.csNorm = d.createComputePipeline({ label: 'csNorm', layout: pl([this.skinLayoutB]), compute: { module: M.skin, entryPoint: 'csNorm' } });
@@ -1088,25 +1311,68 @@ export class WingRenderer {
         { shaderLocation: 3, offset: 40, format: 'float32x4' },
       ],
     }];
+    const protoVB = {
+      arrayStride: V2_STRIDES.PROTO_VERT_FLOATS * 4, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x4' },
+      ],
+    };
+    const instBuf = {
+      arrayStride: V2_STRIDES.INST_FLOATS * 4, stepMode: 'instance', attributes: [
+        { shaderLocation: 3, offset: 0, format: 'float32x4' },
+        { shaderLocation: 4, offset: 16, format: 'float32x4' },
+        { shaderLocation: 5, offset: 32, format: 'float32x4' },
+      ],
+    };
+    const instVB = [protoVB, instBuf];
+    const wireVB = [{
+      arrayStride: V2_STRIDES.WIRE_VERT_FLOATS * 4, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x4' },
+      ],
+    }];
     const pilotVB = [0, 1, 2, 3].map((loc) => ({ arrayStride: 16, attributes: [{ shaderLocation: loc, offset: 0, format: 'float32x4' }] }));
     const sceneTargets = [{ format: HDR_FORMAT }, { format: VEL_FORMAT }];
+    const noColorTargets = [{ format: HDR_FORMAT, writeMask: 0 }, { format: VEL_FORMAT, writeMask: 0 }];
     const depthScene = { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'greater' };
+    const depthEq = { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'equal' };
     const shadowDS = { format: SHADOW_FORMAT, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5, depthBiasClamp: 0.002 };
     const rp = (label, layout, module, vs, fs, o = {}) => d.createRenderPipeline({
       label, layout,
       vertex: { module, entryPoint: vs, buffers: o.buffers || [] },
-      fragment: fs ? { module, entryPoint: fs, targets: o.targets || sceneTargets } : undefined,
+      fragment: fs ? { module, entryPoint: fs, targets: o.targets !== undefined ? o.targets : sceneTargets } : undefined,
       primitive: { topology: 'triangle-list', cullMode: o.cull || 'none' },
       depthStencil: o.depth || depthScene,
     });
-    this.pipes.worldNear = rp('worldNear', g0pl, M.world, 'vsWorldNear', null, { buffers: worldVB, depth: shadowDS });
-    this.pipes.worldWide = rp('worldWide', g0pl, M.world, 'vsWorldWide', null, { buffers: worldVB, depth: shadowDS });
-    this.pipes.terrain = rp('terrain', g0pl, M.world, 'vsWorld', 'fsTerrain', { buffers: worldVB });
-    this.pipes.sea = rp('sea', g0pl, M.world, 'vsSea', 'fsSea');
-    this.pipes.bird = rp('bird', g0pl, M.world, 'vsBird', 'fsBird');
-    this.pipes.sky = rp('sky', g0pl, M.world, 'vsSky', 'fsSky', { depth: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater-equal' } });
+    // Shadow pipelines
+    this.pipes.worldNear = rp('worldNear', worldPl, M.world, 'vsWorldNear', null, { buffers: worldVB, depth: shadowDS });
+    this.pipes.worldWide = rp('worldWide', worldPl, M.world, 'vsWorldWide', null, { buffers: worldVB, depth: shadowDS });
+    this.pipes.instNear = rp('instNear', worldPl, M.world, 'vsInstNear', null, { buffers: instVB, depth: shadowDS });
+    this.pipes.instWide = rp('instWide', worldPl, M.world, 'vsInstWide', null, { buffers: instVB, depth: shadowDS });
+    this.pipes.treeShadowNear = rp('treeShadowNear', worldPl, M.world, 'vsTreeShadowNear', 'fsTreeShadow', { buffers: instVB, depth: shadowDS, targets: [] });
+    this.pipes.treeShadowWide = rp('treeShadowWide', worldPl, M.world, 'vsTreeShadowWide', 'fsTreeShadow', { buffers: instVB, depth: shadowDS, targets: [] });
+    // Layer 1..5 scene pipelines
+    this.pipes.terrain = rp('terrain', worldPl, M.world, 'vsWorld', 'fsTerrain', { buffers: worldVB });
+    this.pipes.cliff = rp('cliff', worldPl, M.world, 'vsInst', 'fsCliff', { buffers: instVB });
+    this.pipes.rock = rp('rock', worldPl, M.world, 'vsInst', 'fsRock', { buffers: instVB });
+    this.pipes.misc = rp('misc', worldPl, M.world, 'vsInst', 'fsMisc', { buffers: instVB });
+    this.pipes.bark = rp('bark', worldPl, M.world, 'vsInst', 'fsTree', { buffers: instVB });
+    this.pipes.treeZ = rp('treeZ', worldPl, M.world, 'vsInst', 'fsTreeZ', { buffers: instVB, targets: noColorTargets, depth: depthScene });
+    this.pipes.tree = rp('tree', worldPl, M.world, 'vsInst', 'fsTree', { buffers: instVB, depth: depthEq });
+    this.pipes.leaf = rp('leaf', worldPl, M.world, 'vsInst', 'fsLeaf', { buffers: instVB });
+    this.pipes.sea = rp('sea', worldPl, M.world, 'vsSea', 'fsSea');
+    this.pipes.bird = rp('bird', worldPl, M.world, 'vsBird', 'fsBird');
+    this.pipes.sky = rp('sky', worldPl, M.world, 'vsSky', 'fsSky', { depth: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater-equal' } });
+    // Transparent + Layer 6 cables
     const premul = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' } };
-    this.pipes.waterfall = rp('waterfall', g0pl, M.world, 'vsWaterfall', 'fsWaterfall', {
+    this.pipes.waterfall = rp('waterfall', worldPl, M.world, 'vsWaterfall', 'fsWaterfall', {
+      targets: [{ format: HDR_FORMAT, blend: premul }, { format: VEL_FORMAT, writeMask: 0 }],
+      depth: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
+    });
+    this.pipes.wire = rp('wire', worldPl, M.world, 'vsWire', 'fsWire', {
+      buffers: wireVB,
       targets: [{ format: HDR_FORMAT, blend: premul }, { format: VEL_FORMAT, writeMask: 0 }],
       depth: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'greater' },
     });
@@ -1205,9 +1471,253 @@ export class WingRenderer {
     const sky = run.sky ?? run.textures?.sky;
     if (sky) this._setSky(sky, run);
     else if (changed && !this._skyFromAsset && this.skyTex) this._setSky(null, run);
+    const v2 = run.v2 || (this.assets?.v2 && run === this.assets ? this.assets.v2 : null);
+    if (v2 || run.envTex || run.prototypes || run.instances || run.wires) {
+      this._setV2Assets(v2 || run, run.textures || {});
+    }
     this._wideDirty = true;
     this.prev = null;
     for (const p of this.pilots || []) p.prevValid = false;
+  }
+
+  _setV2Assets(v2 = {}, fallbackTex = {}) {
+    if (!v2 || typeof v2 !== 'object') return;
+    this._setV2Textures(v2, fallbackTex, false);
+    if (v2.prototypes && v2.prototypes !== this.v2._protoSrc) {
+      this._uploadV2Prototypes(v2.prototypes);
+    }
+    if (v2.instances && v2.instances !== this.v2._instSrc) {
+      this._uploadV2Instances(v2.instances);
+    }
+    if (v2.wires && v2.wires !== this.v2._wireSrc) {
+      this._uploadV2Wires(v2.wires, null);
+    }
+  }
+
+  _uploadV2Prototypes(protoAsset) {
+    try {
+      const json = protoAsset.json || protoAsset.meta || protoAsset;
+      const bytes = toUint8Bytes(protoAsset.bin || protoAsset.chunks || protoAsset.buffer || protoAsset.arrayBuffer);
+      const stride = V2_STRIDES.PROTO_VERT_FLOATS;
+      const vSecOff = json.buffers?.vertices?.byteOffset ?? json.vertexByteOffset ?? 0;
+      const iSecOff = json.buffers?.indices?.byteOffset ?? json.indexByteOffset ?? null;
+      const topIdxType = json.buffers?.indices?.dtype ?? json.indexType ?? 'uint32';
+
+      const entries = [];
+      const rawProtos = json.prototypes ?? json.meshes;
+      if (Array.isArray(rawProtos)) {
+        for (const p of rawProtos) if (p) entries.push([p.name ?? p.id ?? `proto_${entries.length}`, p]);
+      } else if (rawProtos && typeof rawProtos === 'object') {
+        for (const [k, v] of Object.entries(rawProtos)) if (v && typeof v === 'object') entries.push([k, v]);
+      }
+
+      const vChunks = [];
+      const iChunks = [];
+      let totalV = 0;
+      let totalI = 0;
+      const protos = new Map();
+
+      const extractLod = (ld) => {
+        if (!ld || typeof ld !== 'object') return null;
+        let verts = null, inds = null;
+        if (ld.vertices) {
+          verts = ld.vertices instanceof Float32Array ? ld.vertices : Float32Array.from(ld.vertices);
+        } else if (bytes) {
+          const vc = ld.vertexCount ?? ld.nv ?? ld.n ?? 0;
+          const vOff = ld.vertexByteOffset ?? ld.vByteOffset ?? ld.vOff ?? ld.off
+            ?? (ld.firstVertex != null ? vSecOff + ld.firstVertex * stride * 4
+              : ld.baseVertex != null ? vSecOff + ld.baseVertex * stride * 4
+                : ld.vertexOffset != null ? vSecOff + ld.vertexOffset * stride * 4 : 0);
+          verts = sliceFloat32(bytes, vOff, vc * stride);
+        }
+        const iType = ld.indexType ?? topIdxType;
+        const iBpe = (iType === 'uint16' || iType === 'u16') ? 2 : 4;
+        if (ld.indices) {
+          inds = ld.indices instanceof Uint32Array ? ld.indices : Uint32Array.from(ld.indices);
+        } else if (bytes) {
+          const ic = ld.indexCount ?? ld.ni ?? 0;
+          const iOff = ld.indexByteOffset ?? ld.iByteOffset ?? ld.iOff ?? ld.ioff
+            ?? (iSecOff != null && ld.firstIndex != null ? iSecOff + ld.firstIndex * iBpe
+              : iSecOff != null && ld.indexOffset != null ? iSecOff + ld.indexOffset * iBpe : 0);
+          inds = sliceIndicesU32(bytes, iOff, ic, iType);
+        }
+        if (!verts || !verts.length || !inds || !inds.length) return null;
+        const baseVertex = totalV;
+        const firstIndex = totalI;
+        const nv = (verts.length / stride) | 0;
+        vChunks.push(verts);
+        iChunks.push(inds);
+        totalV += nv;
+        totalI += inds.length;
+        return { baseVertex, firstIndex, indexCount: inds.length, verts };
+      };
+
+      for (const [name, desc] of entries) {
+        const ld0 = Array.isArray(desc.lods) ? desc.lods[0] : (desc.lod0 ?? desc);
+        const ld1 = Array.isArray(desc.lods) ? desc.lods[1] : (desc.lod1 ?? null);
+        const lod0 = extractLod(ld0);
+        if (!lod0) continue;
+        const lod1 = ld1 ? extractLod(ld1) : null;
+        let radius = desc.radius ?? desc.boundRadius ?? 0;
+        if (!(radius > 0)) {
+          const v = lod0.verts;
+          for (let i = 0; i < v.length; i += stride) {
+            const r = Math.hypot(v[i], v[i + 1], v[i + 2]);
+            if (r > radius) radius = r;
+          }
+          radius = Math.max(radius, 0.5);
+        }
+        const { category, hasFoliage } = classifyProtoCategory(name, desc, lod0.verts);
+        protos.set(name, {
+          name,
+          category,
+          hasFoliage,
+          radius,
+          lod0: { baseVertex: lod0.baseVertex, firstIndex: lod0.firstIndex, indexCount: lod0.indexCount },
+          lod1: lod1 ? { baseVertex: lod1.baseVertex, firstIndex: lod1.firstIndex, indexCount: lod1.indexCount } : null,
+        });
+      }
+
+      // Link sibling *_lod1 / *1 prototypes automatically if not already attached
+      for (const [name, p] of protos) {
+        if (!p.lod1) {
+          const sib = protos.get(`${name}_lod1`) || protos.get(`${name}1`);
+          if (sib) p.lod1 = sib.lod0;
+        }
+      }
+
+      this.v2.protoVB?.destroy?.();
+      this.v2.protoIB?.destroy?.();
+      if (totalV > 0 && totalI > 0) {
+        const allV = new Float32Array(totalV * stride);
+        let vo = 0;
+        for (const vc of vChunks) { allV.set(vc, vo); vo += vc.length; }
+        const allI = new Uint32Array(totalI);
+        let io = 0;
+        for (const ic of iChunks) { allI.set(ic, io); io += ic.length; }
+        this.v2.protoVB = bufferWithData(this.device, allV, GPUBufferUsage.VERTEX, 'v2.protoVB');
+        this.v2.protoIB = bufferWithData(this.device, allI, GPUBufferUsage.INDEX, 'v2.protoIB');
+      } else {
+        this.v2.protoVB = null;
+        this.v2.protoIB = null;
+      }
+      this.v2.protos = protos;
+      this.v2._protoSrc = protoAsset;
+      if (json.wires && !this.v2._wireSrc) this._uploadV2Wires(json.wires, bytes);
+    } catch (e) {
+      console.warn('[WingRenderer] v2 prototypes unreadable, skipping v2 prototypes', e);
+    }
+  }
+
+  _uploadV2Instances(instAsset) {
+    try {
+      const json = instAsset.json || instAsset.meta || instAsset;
+      const bytes = toUint8Bytes(instAsset.bin || instAsset.chunks || instAsset.data || instAsset.buffer || instAsset.arrayBuffer);
+      this.v2.instVB?.destroy?.();
+      this.v2.instVB = null;
+      this.v2.groups = [];
+      this.v2.byCategory = { cliff: [], rock: [], misc: [], bark: [], tree: [], leaf: [] };
+      if (!bytes || bytes.byteLength < V2_STRIDES.INST_FLOATS * 4) {
+        this.v2._instSrc = instAsset;
+        return;
+      }
+
+      const instBytes = json.instanceBytes ?? json.buffers?.instances?.byteLength ?? bytes.byteLength;
+      const instByteOff = json.instanceByteOffset ?? json.buffers?.instances?.byteOffset ?? 0;
+      const totalInst = Math.floor(Math.min(instBytes, bytes.byteLength - instByteOff) / (V2_STRIDES.INST_FLOATS * 4));
+      const rawF32 = sliceFloat32(bytes, instByteOff, totalInst * V2_STRIDES.INST_FLOATS);
+      this.v2.instVB = bufferWithData(this.device, rawF32, GPUBufferUsage.VERTEX, 'v2.instVB');
+
+      const defOrigin = json.binOriginS ?? json.sOrigin ?? json.originS ?? -180;
+      const defStep = json.binStepS ?? json.binSizeM ?? json.binWidth ?? json.stepS ?? 20;
+      const rawGroups = json.groups ?? json.instances ?? json.layers;
+      const list = [];
+      if (Array.isArray(rawGroups)) {
+        for (const g of rawGroups) if (g) list.push([g.proto ?? g.prototype ?? g.mesh ?? g.name ?? g.id, g]);
+      } else if (rawGroups && typeof rawGroups === 'object') {
+        for (const [k, g] of Object.entries(rawGroups)) if (g && typeof g === 'object') list.push([g.proto ?? g.prototype ?? k, g]);
+      }
+
+      for (const [protoName, g] of list) {
+        const proto = this.v2.protos.get(protoName);
+        if (!proto) continue;
+        const first = g.firstInstance ?? g.first
+          ?? (g.byteOffset != null ? (g.byteOffset / 48) | 0
+            : g.offset != null ? (g.offset > totalInst ? (g.offset / 48) | 0 : g.offset) : 0);
+        const count = g.count ?? g.instanceCount ?? g.n ?? 0;
+        if (count <= 0 || first < 0 || first >= totalInst) continue;
+        const clampedCount = Math.min(count, totalInst - first);
+        let bins = Array.isArray(g.bins) && g.bins.length >= 2 ? g.bins : null;
+        let origin = g.binOriginS ?? g.sOrigin ?? g.originS ?? defOrigin;
+        let step = g.binStepS ?? g.binSizeM ?? g.stepS ?? defStep;
+        if (bins) {
+          if (bins[0] === first && first > 0 && bins[bins.length - 1] === first + clampedCount) {
+            bins = bins.map((v) => v - first);
+          }
+          if (bins[bins.length - 1] < clampedCount) bins = [...bins, clampedCount];
+        } else {
+          bins = [0, clampedCount];
+          origin = -1e6;
+          step = 2e6;
+        }
+        const defs = defaultGroupParams(proto.category);
+        const group = {
+          name: protoName,
+          proto,
+          first,
+          count: clampedCount,
+          bins: new InstanceBins(bins, rawF32, first, proto.radius, origin, step),
+          cullDist: g.cullDist ?? g.maxDist ?? defs.cullDist,
+          backDist: g.backDist ?? defs.backDist,
+          lodDist: g.lodDist ?? defs.lodDist,
+          castShadow: g.castShadow ?? defs.castShadow,
+        };
+        this.v2.groups.push(group);
+        (this.v2.byCategory[proto.category] || this.v2.byCategory.misc).push(group);
+      }
+      this.v2._instSrc = instAsset;
+      if (json.wires) this._uploadV2Wires(json.wires, bytes);
+    } catch (e) {
+      console.warn('[WingRenderer] v2 instances unreadable, skipping v2 instances', e);
+    }
+  }
+
+  _uploadV2Wires(wireAsset, fallbackBytes) {
+    try {
+      this.v2.wireVB?.destroy?.();
+      this.v2.wireIB?.destroy?.();
+      this.v2.wireVB = null;
+      this.v2.wireIB = null;
+      this.v2.wireIndexCount = 0;
+      if (!wireAsset) return;
+      const json = wireAsset.json || wireAsset.meta || wireAsset;
+      const bytes = toUint8Bytes(wireAsset.bin || wireAsset.buffer || wireAsset.arrayBuffer) || fallbackBytes;
+      const stride = V2_STRIDES.WIRE_VERT_FLOATS;
+      let verts = null, inds = null;
+      if (json.vertices) {
+        verts = json.vertices instanceof Float32Array ? json.vertices : Float32Array.from(json.vertices);
+      } else if (bytes) {
+        const vc = json.vertexCount ?? json.nv ?? json.n ?? 0;
+        const vOff = json.vertexByteOffset ?? json.vByteOffset ?? json.vOff ?? json.off ?? 0;
+        verts = sliceFloat32(bytes, vOff, vc * stride);
+      }
+      if (json.indices) {
+        inds = json.indices instanceof Uint32Array ? json.indices : Uint32Array.from(json.indices);
+      } else if (bytes) {
+        const ic = json.indexCount ?? json.ni ?? 0;
+        const iOff = json.indexByteOffset ?? json.iByteOffset ?? json.iOff ?? json.ioff
+          ?? ((json.vertexByteOffset ?? 0) + (verts ? verts.byteLength : 0));
+        inds = sliceIndicesU32(bytes, iOff, ic, json.indexType || 'uint32');
+      }
+      if (verts && verts.length && inds && inds.length) {
+        this.v2.wireVB = bufferWithData(this.device, verts, GPUBufferUsage.VERTEX, 'v2.wireVB');
+        this.v2.wireIB = bufferWithData(this.device, inds, GPUBufferUsage.INDEX, 'v2.wireIB');
+        this.v2.wireIndexCount = inds.length;
+      }
+      this.v2._wireSrc = wireAsset;
+    } catch (e) {
+      console.warn('[WingRenderer] v2 wires unreadable, skipping cables', e);
+    }
   }
 
   _uploadWorld(w) {
@@ -1503,6 +2013,28 @@ export class WingRenderer {
     for (let k = 0; k < r.count; k++) pass.drawIndexed(r.data[2 * k + 1], 1, r.data[2 * k]);
     return r.count;
   }
+  _drawV2Category(pass, groups, see, camS, { shadow = false, shadowDist = 950, forceLod1 = false } = {}) {
+    if (!groups || !groups.length || !this.v2.protoVB || !this.v2.instVB) return 0;
+    pass.setVertexBuffer(0, this.v2.protoVB);
+    pass.setVertexBuffer(1, this.v2.instVB);
+    pass.setIndexBuffer(this.v2.protoIB, 'uint32');
+    const slices = this._v2Slices;
+    let draws = 0;
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      if (shadow && !g.castShadow) continue;
+      const back = shadow ? Math.min(g.backDist, shadowDist) : g.backDist;
+      const far = shadow ? Math.min(g.cullDist, shadowDist) : g.cullDist;
+      const hasLod1 = !!g.proto.lod1;
+      const n = g.bins.slices(see, camS, back, far, forceLod1 ? 0 : g.lodDist, hasLod1, slices);
+      for (let k = 0; k < n; k++) {
+        const lod = (slices[k * 3] === 1 && hasLod1) ? g.proto.lod1 : g.proto.lod0;
+        pass.drawIndexed(lod.indexCount, slices[k * 3 + 2], lod.firstIndex, lod.baseVertex, slices[k * 3 + 1]);
+        draws++;
+      }
+    }
+    return draws;
+  }
   _shadowPass(enc, view, name) {
     return enc.beginRenderPass({ label: name, colorAttachments: [], depthStencilAttachment: { view, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' }, ...this._tsWrites(name) });
   }
@@ -1536,6 +2068,11 @@ export class WingRenderer {
       }
       pass.end();
     }
+    const camS = this.track.projectSU(s.cam.pos[0], s.cam.pos[1]).s;
+    const pilotS = this.track.projectSU(s.pilot.pos[0], s.pilot.pos[1]).s;
+    const v2Cat = this.v2.byCategory;
+    const hasV2 = !!(this.v2.protoVB && this.v2.instVB && this.v2.groups.length);
+
     // 2) shadows
     {
       let pass = this._shadowPass(enc, this.views.shPilot, 'shPilot');
@@ -1544,27 +2081,54 @@ export class WingRenderer {
       this._drawPilot(pass, pl);
       pass.end();
 
+      const nearSee = this.see.fromMatrix(this.nearVP, { reverseZ: false, near: true, far: true });
       pass = this._shadowPass(enc, this.views.shNear, 'shNear');
-      pass.setPipeline(this.pipes.worldNear);
       pass.setBindGroup(0, this.g0Shadow);
+      pass.setBindGroup(1, this.g1WorldBG);
+      pass.setPipeline(this.pipes.worldNear);
       pass.setVertexBuffer(0, this.worldVB);
       pass.setIndexBuffer(this.worldIB, 'uint32');
-      this._drawWorld(pass, this.see.fromMatrix(this.nearVP, { near: true, far: true }));
+      this._drawWorld(pass, nearSee);
+      if (hasV2) {
+        pass.setPipeline(this.pipes.instNear);
+        this._drawV2Category(pass, v2Cat.cliff, nearSee, pilotS, { shadow: true, shadowDist: 120 });
+        this._drawV2Category(pass, v2Cat.rock, nearSee, pilotS, { shadow: true, shadowDist: 110 });
+        this._drawV2Category(pass, v2Cat.misc, nearSee, pilotS, { shadow: true, shadowDist: 110 });
+        this._drawV2Category(pass, v2Cat.bark, nearSee, pilotS, { shadow: true, shadowDist: 110 });
+        if (v2Cat.tree.length) {
+          pass.setPipeline(this.pipes.treeShadowNear);
+          this._drawV2Category(pass, v2Cat.tree, nearSee, pilotS, { shadow: true, shadowDist: 110 });
+        }
+      }
       pass.end();
 
       if (this._renderWide) {
+        const wideSee = this.see.fromMatrix(this._wideVP, { reverseZ: false, near: true, far: true });
         pass = this._shadowPass(enc, this.views.shWide, 'shWide');
-        pass.setPipeline(this.pipes.worldWide);
         pass.setBindGroup(0, this.g0Shadow);
+        pass.setBindGroup(1, this.g1WorldBG);
+        pass.setPipeline(this.pipes.worldWide);
         pass.setVertexBuffer(0, this.worldVB);
         pass.setIndexBuffer(this.worldIB, 'uint32');
-        this._drawWorld(pass, this.see.fromMatrix(this._wideVP, { near: true, far: true }));
+        this._drawWorld(pass, wideSee);
+        if (hasV2) {
+          pass.setPipeline(this.pipes.instWide);
+          this._drawV2Category(pass, v2Cat.cliff, wideSee, pilotS, { shadow: true, shadowDist: 920, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.rock, wideSee, pilotS, { shadow: true, shadowDist: 600, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.misc, wideSee, pilotS, { shadow: true, shadowDist: 650, forceLod1: true });
+          this._drawV2Category(pass, v2Cat.bark, wideSee, pilotS, { shadow: true, shadowDist: 550, forceLod1: true });
+          if (v2Cat.tree.length) {
+            pass.setPipeline(this.pipes.treeShadowWide);
+            this._drawV2Category(pass, v2Cat.tree, wideSee, pilotS, { shadow: true, shadowDist: 550, forceLod1: true });
+          }
+        }
         pass.end();
         this._wideDirty = false;
       }
     }
     // 3) HDR scene + velocity + depth (reverse-Z)
     {
+      const mainSee = this.see.fromMatrix(this.vpNoJitter, { reverseZ: true, near: true });
       const pass = enc.beginRenderPass({
         label: 'scene',
         colorAttachments: [
@@ -1578,10 +2142,48 @@ export class WingRenderer {
       pass.setPipeline(this.pipes.pilot);
       this._drawPilot(pass, pl);
       if (rv.visible) this._drawPilot(pass, rv);
+
+      // Bind @group(1) once for all 6 world layers
+      pass.setBindGroup(1, this.g1WorldBG);
+      // Layer 1: Base corridor terrain
       pass.setPipeline(this.pipes.terrain);
       pass.setVertexBuffer(0, this.worldVB);
       pass.setIndexBuffer(this.worldIB, 'uint32');
-      this._drawWorld(pass, this.see.fromMatrix(this.vpNoJitter, { reverseZ: true, near: true }));
+      this._drawWorld(pass, mainSee);
+
+      if (hasV2) {
+        // Layer 2: Instanced 3D photogrammetry cliff overhangs
+        if (v2Cat.cliff.length) {
+          pass.setPipeline(this.pipes.cliff);
+          this._drawV2Category(pass, v2Cat.cliff, mainSee, camS);
+        }
+        // Layer 3: Instanced 3D scanned boulders & human-scale props / windsock
+        if (v2Cat.rock.length) {
+          pass.setPipeline(this.pipes.rock);
+          this._drawV2Category(pass, v2Cat.rock, mainSee, camS);
+        }
+        if (v2Cat.misc.length) {
+          pass.setPipeline(this.pipes.misc);
+          this._drawV2Category(pass, v2Cat.misc, mainSee, camS);
+        }
+        // Layer 4: Opaque bark-only + two-pass foliage cutout prepass (treeZ) -> color (tree)
+        if (v2Cat.bark.length) {
+          pass.setPipeline(this.pipes.bark);
+          this._drawV2Category(pass, v2Cat.bark, mainSee, camS);
+        }
+        if (v2Cat.tree.length) {
+          pass.setPipeline(this.pipes.treeZ);
+          this._drawV2Category(pass, v2Cat.tree, mainSee, camS);
+          pass.setPipeline(this.pipes.tree);
+          this._drawV2Category(pass, v2Cat.tree, mainSee, camS);
+        }
+        // Layer 5: 42,000+ instanced 3D wind-bent alpine grass tufts
+        if (v2Cat.leaf.length) {
+          pass.setPipeline(this.pipes.leaf);
+          this._drawV2Category(pass, v2Cat.leaf, mainSee, camS);
+        }
+      }
+
       pass.setPipeline(this.pipes.bird);
       pass.draw(BIRD_VERTS, BIRD_COUNT);
       pass.setPipeline(this.pipes.sea);
@@ -1592,7 +2194,7 @@ export class WingRenderer {
     }
     // 4) volumetrics + AO (post)
     this.post?.recordVolAndAO?.(enc, this.frameBuffer, this.views.shWide, this.samplers.shadow, this.depthView, this.velView, this.hdrView);
-    // 5) transparent: waterfalls / spray
+    // 5) transparent: waterfalls + Layer 6 cross-canyon warning steel cables
     {
       const pass = enc.beginRenderPass({
         label: 'transparent',
@@ -1604,8 +2206,15 @@ export class WingRenderer {
         ...this._tsWrites('transparent'),
       });
       pass.setBindGroup(0, this.g0Scene);
+      pass.setBindGroup(1, this.g1WorldBG);
       pass.setPipeline(this.pipes.waterfall);
       pass.draw(WF_VERTS, 2);
+      if (this.v2.wireVB && this.v2.wireIB && this.v2.wireIndexCount > 0) {
+        pass.setPipeline(this.pipes.wire);
+        pass.setVertexBuffer(0, this.v2.wireVB);
+        pass.setIndexBuffer(this.v2.wireIB, 'uint32');
+        pass.drawIndexed(this.v2.wireIndexCount);
+      }
       pass.end();
     }
     // 6) post / present
@@ -1636,6 +2245,10 @@ export class WingRenderer {
       this.hdrTex, this.velTex, this.depthTex, this.worldVB, this.worldIB, this.pilotRest, this.pilotSkinMap, this.pilotCageMap, this.pilotPsd,
       this.pilotAdjOff, this.pilotAdj, this.pilotIB, this.blitUniform, this.tsResolve, ...(this._ts.free || [])];
     for (const p of this.pilots || []) all.push(p.pos, p.prt, p.nrm, p.cage, p.skinU, p.pdU);
+    if (this.v2) {
+      all.push(this.v2.protoVB, this.v2.protoIB, this.v2.instVB, this.v2.wireVB, this.v2.wireIB);
+      for (const entry of Object.values(this.v2.tex || {})) if (entry?.owned) all.push(entry.tex);
+    }
     for (const r of all) r?.destroy?.();
     this.querySet?.destroy?.();
   }
