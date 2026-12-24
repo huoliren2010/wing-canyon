@@ -62,7 +62,7 @@ export class FxEmitter {
     this.time = 0;
     this._rng = 0x9e3779b9;
     this._cursor = 0;
-    this._acc = { tipL: 0, tipR: 0, tail: 0, wall: 0, wallPuff: 0, spray: 0, curtain: 0, wisp: 0, crash: 0, drop: 0 };
+    this._acc = { tipL: 0, tipR: 0, tail: 0, wall: 0, wallPuff: 0, spray: 0, curtain: 0, plume: 0, ledge: 0, wisp: 0, crash: 0, drop: 0 };
     this._motesInit = false;
     this._wasCrashed = false;
     this._crashT = 0;
@@ -188,6 +188,24 @@ export class FxEmitter {
             const a = this.rnd() * 6.2832, rr = this.rnd() * wf.radius * 0.8;
             this._spawn(PARTICLE_KIND.SPRAY, wx + Math.cos(a) * rr + inx * 1.5, wy + Math.sin(a) * rr + iny * 1.5, this.rr(wf.zBot, wf.zTop),
               inx * this.rr(0.5, 2.5), iny * this.rr(0.5, 2.5), -this.rr(5, 12), this.rr(0.14, 0.28), this.rr(0.24, 0.42), this.rr(1.2, 2.2), 0.10 * k + 0.03);
+          }
+          // v3: living waterfall base mist. Slow, large, low-density torn-FBM plumes roll off the plunge pool and
+          // cling to the rocky steps of the fall face (rendered by fx.wgsl kind 1 with the domain-warped shred + sun self-shadow).
+          const npl = this._burst(5.5 * k, 'plume', dt);
+          for (let i = 0; i < npl; i++) {
+            const a = this.rnd() * 6.2832, rr = Math.sqrt(this.rnd()) * wf.radius * 1.35;
+            this._spawn(PARTICLE_KIND.SPRAY,
+              wx + Math.cos(a) * rr + inx * this.rr(1, 9), wy + Math.sin(a) * rr + iny * this.rr(1, 9), wf.zBot + this.rr(-1, 7),
+              inx * this.rr(0.6, 2.2) + this.rr(-0.8, 0.8), iny * this.rr(0.6, 2.2) + this.rr(-0.8, 0.8), this.rr(0.6, 2.4),
+              this.rr(0.9, 1.6), this.rr(1.8, 3.2), this.rr(3.2, 5.6), 0.05 * k + 0.02);
+          }
+          const nle = this._burst(2.4 * k, 'ledge', dt);
+          for (let i = 0; i < nle; i++) {
+            const a = this.rnd() * 6.2832, rr = this.rnd() * wf.radius * 0.7;
+            const zz = wf.zBot + (wf.zTop - wf.zBot) * Math.pow(this.rnd(), 2.2);     // denser on the lower steps
+            this._spawn(PARTICLE_KIND.SPRAY, wx + Math.cos(a) * rr + inx * 2.2, wy + Math.sin(a) * rr + iny * 2.2, zz,
+              inx * this.rr(0.8, 2.6), iny * this.rr(0.8, 2.6), this.rr(0.8, 3.2),
+              this.rr(0.55, 1.0), this.rr(1.1, 2.0), this.rr(2.6, 4.2), 0.04 * k + 0.015);
           }
         }
         const zIn = clamp(1 - Math.max(0, pos[2] - wf.zTop, wf.zBot - 20 - pos[2]) / 60, 0, 1);

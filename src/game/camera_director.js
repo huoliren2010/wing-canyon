@@ -14,6 +14,14 @@ const OPEN_END_S = 110;
 const WAKE_RADIUS = 10.0;
 const PROX_SHAKE_DIST = 5.0;
 const G_BREATHE_START = 2.0;
+// low-sun action-cam chase framing (mode 0): the sculpted athlete fills a commanding hero proportion of the frame
+const CHASE_DIST_MIN = 2.75; // m follow distance at low airspeed / tight carves
+const CHASE_DIST_MAX = 3.15; // m follow distance at full airspeed
+const CHASE_FOV_MIN = 55 * DEG;
+const CHASE_FOV_MAX = 61 * DEG;
+const CHASE_LAT_MAX = 0.34; // m bank-coupled lateral shoulder offset
+const CHASE_BANK_FULL = 50 * DEG; // bank angle treated as a full proximity carve
+const GRAV = 9.81;
 
 // ---- small allocation-friendly vec3 helpers ----
 const vSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -201,6 +209,15 @@ export class CinemaDirector {
     this._yaw = { x: 0, v: 0 };
     this._pitch = { x: 0, v: 0 };
     this._fov = { x: 52 * DEG, v: 0 };
+    this._chase = {
+      init: false,
+      d: { x: 0.5 * (CHASE_DIST_MIN + CHASE_DIST_MAX), v: 0 },
+      lat: { x: 0, v: 0 },
+      dz: { x: 0, v: 0 },
+      fov: { x: 0.5 * (CHASE_FOV_MIN + CHASE_FOV_MAX), v: 0 },
+      bank: { x: 0, v: 0 },
+      prevVel: null,
+    };
     this._wakeEnergy = 0;
     this._activeStation = null;
     this._openingWeight = 0;
@@ -221,6 +238,11 @@ export class CinemaDirector {
 
   get shakeMag() {
     return this._shakeMag;
+  }
+
+  // Current Chase follow distance (m) after action-cam framing; always within [2.75, 3.15] once initialised.
+  get chaseDistance() {
+    return this._chase.d.x;
   }
 
   getStations(track) {
@@ -488,6 +510,88 @@ export class CinemaDirector {
     return { pos, ...basis, fovYRad };
   }
 
+  // Bank angle (rad, + = right wing down) from whatever the sim exports: explicit bank/roll, the body matrix, or
+  // (fallback) lateral acceleration derived from the velocity change.
+  _chaseBankTarget(simState, safeDt, resetTracking) {
+    let bank = null;
+    if (Number.isFinite(simState?.bank)) bank = simState.bank;
+    else if (Number.isFinite(simState?.roll)) bank = simState.roll;
+    else if (Array.isArray(simState?.pilotMat) && simState.pilotMat.length >= 16) {
+      const m = simState.pilotMat; // column-major body->world: col0 = right, col2 = up
+      bank = atan2(-m[2], m[10]);
+    }
+    const vel = Array.isArray(simState?.vel) && simState.vel.every(Number.isFinite) ? simState.vel : null;
+    const prev = this._chase.prevVel;
+    if (bank === null && vel && prev && safeDt > 1e-6 && !resetTracking) {
+      const sp2 = vel[0] * vel[0] + vel[1] * vel[1];
+      const pp2 = prev[0] * prev[0] + prev[1] * prev[1];
+      if (sp2 > 4 && pp2 > 4) {
+        const yawRate = (prev[0] * vel[1] - prev[1] * vel[0]) / sqrt(sp2 * pp2) / safeDt; // + = turning left (CCW)
+        bank = -Math.atan(clamp((yawRate * sqrt(sp2)) / GRAV, -2.5, 2.5));
+      }
+    }
+    this._chase.prevVel = resetTracking ? (vel ? vel.slice() : null) : vel ? vel.slice() : prev;
+    return clamp(bank ?? 0, -1.1, 1.1);
+  }
+
+  // low-sun intimate chase: 2.75 - 3.15 m follow distance, 55 - 61 deg airspeed FOV, organic bank-coupled lateral
+  // shoulder offset and a slightly lowered lens during high-bank proximity carves. Everything is spring-smoothed, so
+  // the director adds no cut or pop on top of whatever camera the sim supplies.
+  _frameChase(baseCam, simState, pilotPos, track, safeDt, resetTracking) {
+    const rel = vSub(baseCam.pos, pilotPos);
+    const rLen = vLen(rel);
+    const ch = this._chase;
+    const airspeed = Number.isFinite(simState?.airspeed) ? simState.airspeed : 56;
+    const wallProx = Number.isFinite(simState?.wallProx) ? simState.wallProx : 99;
+    const speedT = smoothstep(32, 80, airspeed);
+    const bankRaw = this._chaseBankTarget(simState, safeDt, resetTracking);
+    if (rLen < 0.6) return baseCam; // degenerate (lens inside the pilot): leave the sim camera alone
+
+    if (resetTracking || !ch.init) {
+      ch.bank.x = bankRaw;
+      ch.bank.v = 0;
+    } else if (safeDt > 0) {
+      stepSpring(ch.bank, bankRaw, 6.0, safeDt);
+    }
+    const bank = ch.bank.x;
+    const bankAbs = clamp(abs(bank) / CHASE_BANK_FULL, 0, 1);
+    const carve = smootherstep(0.25, 1.0, bankAbs) * (0.45 + 0.55 * (1 - smoothstep(4, 22, wallProx)));
+    const sway = organicWave(this._clock, 0.9, 1.7, 2.9, 0.4);
+
+    const tD = CHASE_DIST_MIN + (CHASE_DIST_MAX - CHASE_DIST_MIN) * speedT * (1 - 0.7 * carve);
+    const tLat = clamp(bank / CHASE_BANK_FULL, -1, 1) * CHASE_LAT_MAX + 0.035 * sway * (0.4 + 0.6 * speedT);
+    const tDz = -0.10 - 0.16 * carve;
+    const tFov = CHASE_FOV_MIN + (CHASE_FOV_MAX - CHASE_FOV_MIN) * speedT;
+
+    if (resetTracking || !ch.init) {
+      ch.d.x = tD; ch.d.v = 0;
+      ch.lat.x = tLat; ch.lat.v = 0;
+      ch.dz.x = tDz; ch.dz.v = 0;
+      ch.fov.x = tFov; ch.fov.v = 0;
+      ch.init = true;
+    } else if (safeDt > 0) {
+      stepSpring(ch.d, tD, 5.0, safeDt);
+      stepSpring(ch.lat, tLat, 4.2, safeDt);
+      stepSpring(ch.dz, tDz, 4.6, safeDt);
+      stepSpring(ch.fov, tFov, 3.6, safeDt);
+    }
+    const d = clamp(ch.d.x, CHASE_DIST_MIN, CHASE_DIST_MAX);
+
+    const dir = vScale(rel, 1 / rLen);
+    let pos = vAdd(pilotPos, dir, d);
+    pos = vAdd(pos, baseCam.right, ch.lat.x);
+    pos = vAdd(pos, baseCam.up, ch.dz.x);
+    if (track) pos = ensureRockClearance(pos, track, 1.7);
+
+    // keep the sim's own aim point (the look target at the original follow distance) so the pilot sits exactly where
+    // the sim framed it, only larger
+    const aim = vAdd(baseCam.pos, baseCam.fwd, rLen);
+    const fwd = vNorm(vSub(aim, pos), baseCam.fwd);
+    const upHint = vNorm(rotateAroundAxis(baseCam.up, fwd, bank * 0.10), baseCam.up);
+    const basis = orthoBasis(fwd, upHint);
+    return { pos, ...basis, fovYRad: clamp(ch.fov.x, CHASE_FOV_MIN, CHASE_FOV_MAX) };
+  }
+
   enhanceCamera(baseCamera, simState = {}, track = null, dt = 1 / 60) {
     const safeDt = Number.isFinite(dt) && dt > 0 ? min(dt, 0.1) : 0;
     const mode = clamp((baseCamera?.mode ?? simState?.camMode ?? simState?.camera?.mode ?? 0) | 0, 0, 2);
@@ -530,7 +634,8 @@ export class CinemaDirector {
       this._activeStation = null;
       this._wakeEnergy = 0;
       if (mode === 0) {
-        out = this._computeOpeningCamera(baseCam, pilotPos, s, track) ?? baseCam;
+        const framed = this._frameChase(baseCam, simState, pilotPos, track, safeDt, resetTracking);
+        out = this._computeOpeningCamera(framed, pilotPos, s, track) ?? framed;
       } else {
         this._openingWeight = 0;
         out = baseCam;

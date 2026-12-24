@@ -4,7 +4,8 @@
 // `python3 scripts/validate_wgsl.py src/shaders/fx.wgsl` compiles it alone.
 //
 // Passes / entry points
-//   fsVol      quarter-res jittered 14-step sun-shaft + cloud-deck raymarch  -> rgba16f (rgb = in-scatter, a = transmittance)
+//   fsVol      quarter-res jittered 14-step t^2 sun-shaft raymarch through the shadow map (low-sun parity,
+//              crystal-clear near air, no analytic columns) + gentle storm cloud-deck  -> rgba16f (rgb = in-scatter, a = transmittance)
 //   fsVolUp    depth-aware bilateral upsample, blended onto HDR: dst*T + inscatter
 //   fsAO       half-res 14-tap golden-angle horizon SSAO                      -> r16f
 //   fsAOApply  bilateral upsample, multiplicative, modulated by vel.w (ambient share)
@@ -188,12 +189,12 @@ fn volTap(q: vec2i, dims: vec2i) -> vec2i { return min(q * 4 + vec2i(2), dims - 
   let ab = projAB();
   let vd = linD(depthAt(fp, dims), ab);
   let dir = rayDirAt(uv);
-  let cosV = dot(dir, F.camFwd.xyz);
+  let cosV = max(dot(dir, F.camFwd.xyz), 0.2);
+  let rayLen = 1.0 / cosV;                                   // view-depth -> ray-length
   let cloudDens = F.weather.z;
-  let isStorm = smoothstep(0.30, 0.55, cloudDens);
-  let maxDist = mix(132.0, 220.0, isStorm);
-  let hit = select(vd / max(cosV, 0.2), maxDist, vd > SKY_D);
-  let tm = clamp(hit, 0.5, maxDist);
+  let storm = smoothstep(0.25, 0.45, cloudDens);             // storm run only (F.weather.z > 0.25)
+  let maxDist = mix(130.0, 220.0, storm);
+  let tm = min(vd * rayLen, maxDist);                        // sky (1e6) simply saturates at maxDist
 
   let o = F.camPos.xyz;
   let sunL = F.sunDir.xyz;
@@ -204,54 +205,57 @@ fn volTap(q: vec2i, dims: vec2i) -> vec2i { return min(q * 4 + vec2i(2), dims - 
   let cloudBase = F.weather.x;
   let cloudTop = F.weather.y;
 
-  // low-sun physical clear-air gate: outside the tight forward solar aureole, the
-  // near 0..130m canyon air stays crystal-clear so rock & foliage keep full contrast.
-  let gl = mix(0.16, 1.0, smoothstep(0.92, 0.996, mu));
-  let phH = hg(mu, 0.76) + 0.015;
+  // low-sun crystal-clear gate: outside the tight forward solar aureole the near ~130 m canyon air
+  // stays razor-clear and deep-contrasted (no milky veil, no columns); cliff / arch / tree shadows
+  // in the shadow map carve real crepuscular shafts out of the aureole.
+  let gl = mix(0.28, 1.0, smoothstep(0.92, 0.996, mu));
+  let phH = hg(mu, 0.74) + 0.015;
   let phC = mix(hg(mu, 0.80), hg(mu, -0.28), 0.22);
   let shaftCol = mix(sunE, vec3f(lumS) * vec3f(1.06, 1.0, 0.88), 0.22);
   let stormAmb = vec3f(0.54, 0.62, 0.76) * lumS * 0.16;
+  let sigS = 0.00027;                                        // clear-air scatter coefficient (1/m)
 
   let jit = ign(in.pos.xy, F.time.w);
   var T = 1.0;
-  var acc = vec3f(0.0);
+  var shaft = 0.0;
+  var cloudAcc = vec3f(0.0);
   const N: i32 = 14;
-  var prevD = 0.0;
   for (var i = 0; i < N; i = i + 1) {
     let t = (f32(i) + jit) / f32(N);
     let d = tm * t * t;
-    let dStep = max(d - prevD, tm / f32(N) * 0.15);
-    prevD = d;
-    let p = o + dir * d;
-    let nz = vnoise3(p * vec3f(0.013, 0.013, 0.021) + vec3f(tmSec * 0.7, tmSec * 0.35, 0.0));
+    let dStep = tm * 2.0 * t / f32(N);                       // exact t^2 Jacobian
+    let P = o + dir * d;
 
-    // Fjord: ~4x weaker crisp golden shaft haze (zero milky isotropic grey veil).
-    let nearAttn = exp(-d * 0.0055 - max(p.z - o.z - 8.0, 0.0) * 0.024);
-    let sigH = 0.00024 * nearAttn * (0.60 + 0.80 * nz) * mix(1.0, 0.55, isStorm);
+    // ---- shadow-map visibility (hardware PCF, level-0: legal in any control flow)
+    let sq = F.sunWideVP * vec4f(P, 1.0);
+    let sn = sq.xyz / select(sq.w, 1.0, abs(sq.w) < 1e-6);
+    let inside = abs(sn.x) <= 0.985 && abs(sn.y) <= 0.985 && sn.z > 0.0 && sn.z < 1.0;
+    let suv = clamp(sn.xy * vec2f(0.5, -0.5) + vec2f(0.5), vec2f(0.001), vec2f(0.999));
+    let sv = textureSampleCompareLevel(shWide, shSamp, suv, sn.z - 0.0012);
+    let v = select(1.0, sv, inside);
 
-    // Storm: restrict dense cloud scatter strictly to cloudBaseZ..cloudTopZ (610..705m).
-    let prof = cloudProfile(p.z);
-    let inDeck = smoothstep(cloudBase - 6.0, cloudBase + 14.0, p.z) * (1.0 - smoothstep(cloudTop - 16.0, cloudTop + 5.0, p.z));
-    let sigC = 0.032 * cloudDens * isStorm * prof * inDeck * (0.55 + 0.90 * nz);
+    // low-sun step weight: t^2 Jacobian, distance falloff and altitude falloff above the camera
+    let wgt = v * 2.0 * t * exp(-d * 0.0045 - max(P.z - o.z - 6.0, 0.0) * 0.028);
+    shaft = shaft + wgt;
+    T = T * exp(-0.00018 * dStep * exp(-max(P.z - o.z - 6.0, 0.0) * 0.028));
 
-    let sigT = sigH + sigC + 1e-6;
-    let stepT = exp(-sigT * dStep);
-    let sv = shadowWide(p);
-
-    // Crisp sun-shaft scattering only where sunlight clears overhangs / arch shadows
-    let Lh = shaftCol * (sv * phH * gl * 1.15);
-
-    // Storm deck silver-lining self-shadowing strictly inside cloud band
-    let up = clamp(cloudTop - p.z, 0.0, 180.0) / max(sunL.z, 0.14);
-    let tauSun = 0.032 * cloudDens * prof * min(up, 180.0) * 0.45;
-    let visC = sv * exp(-tauSun) + 0.09 * inDeck;
-    let Lc = sunE * (visC * phC * 0.95) + stormAmb * (0.85 / (4.0 * PI)) * inDeck;
-
-    let src = sigH * Lh + sigC * Lc;
-    acc = acc + T * src * (1.0 - stepT) / sigT;
-    T = T * stepT;
+    // ---- optional storm cloud deck: strictly a smooth 3D altitude band (no analytic columns)
+    if (storm > 0.01) {
+      let nz = vnoise3(P * vec3f(0.011, 0.011, 0.019) + vec3f(tmSec * 0.7, tmSec * 0.35, 0.0));
+      let prof = cloudProfile(P.z);
+      let inDeck = smoothstep(cloudBase, cloudBase + 20.0, P.z) * (1.0 - smoothstep(cloudTop - 20.0, cloudTop, P.z));
+      let sigC = 0.032 * cloudDens * storm * prof * inDeck * (0.70 + 0.60 * nz) + 1e-6;
+      let stepT = exp(-sigC * dStep);
+      let up = clamp(cloudTop - P.z, 0.0, 180.0) / max(sunL.z, 0.14);
+      let tauSun = 0.032 * cloudDens * prof * min(up, 180.0) * 0.45;
+      let visC = v * exp(-tauSun) + 0.09 * inDeck;
+      let Lc = sunE * (visC * phC * 0.95) + stormAmb * (0.85 / (4.0 * PI)) * inDeck;
+      cloudAcc = cloudAcc + T * Lc * (1.0 - stepT);
+      T = T * stepT;
+    }
   }
-  return vec4f(acc, clamp(mix(1.0, T, max(isStorm, 0.35)), 0.0, 1.0));
+  let acc = shaftCol * (shaft * (tm / f32(N)) * sigS * phH * gl * 1.15) + cloudAcc;
+  return vec4f(acc, clamp(mix(1.0, T, max(storm, 0.35)), 0.0, 1.0));
 }
 
 @fragment fn fsVolUp(in: VOut) -> @location(0) vec4f {
@@ -442,7 +446,28 @@ fn skyAmbient(z: f32) -> vec3f {
   return mix(vec3f(0.46, 0.56, 0.78), vec3f(0.68, 0.70, 0.74), cm) * lumS * 0.24;
 }
 
+// Plunge-pool / rocky-step mist helper: x = density boost near a waterfall base, y = lower fade (melt into the pool).
+// F.waterfalls[2i] = (x, y, zTop, radius), F.waterfalls[2i+1] = (x, y, zBot, 1)
+fn wfBase(wp: vec3f) -> vec2f {
+  var boost = 0.0;
+  var fade = 1.0;
+  for (var i = 0; i < 2; i = i + 1) {
+    let top = F.waterfalls[i * 2];
+    let bot = F.waterfalls[i * 2 + 1];
+    let rad = top.w;
+    let near = select(0.0, smoothstep(rad * 2.6, rad * 0.6, length(wp.xy - top.xy)), rad > 0.5);
+    let hb = exp(-max(wp.z - bot.z, 0.0) / 9.0);
+    boost = max(boost, near * hb);
+    fade = min(fade, mix(1.0, smoothstep(bot.z - 5.0, bot.z + 1.5, wp.z), near));
+  }
+  return vec2f(boost, fade);
+}
+
 @fragment fn fsParticle(in: POut) -> @location(0) vec4f {
+  // Tint / Dawn uniformity: every screen-space derivative is taken HERE, before the first discard
+  // or data-dependent branch.  Everything below only uses explicit-LOD / level-0 fetches.
+  let fw_ = length(fwidth(in.q)) * 0.7;
+
   let kind = i32(in.d.x + 0.5);
   let seed = in.d.y;
   let dens = in.d.z;
@@ -455,13 +480,16 @@ fn skyAmbient(z: f32) -> vec3f {
   let ex = max(abs(a) - st, 0.0);
   let rr = length(vec2f(ex, in.q.y));
   if (rr >= 1.0) { discard; }
+  // pixel-footprint edge softening (tiny motes / ribbons do not crawl or alias)
+  let edgeA = smoothstep(0.0, 1.0, (1.0 - rr) / max(fw_, 0.06));
 
-  // soft-particle occlusion against scene depth (zero visibility behind rock/terrain)
+  // soft-particle occlusion against scene depth (mist melts into rock / pool instead of cutting a hard seam)
   let dims = vec2i(textureDimensions(tDepth));
   let ab = projAB();
   let sceneD = min(linD(depthAt(vec2i(in.pos.xy), dims), ab), 8000.0);
   let vd = in.e.x;
-  let soft = smoothstep(0.0, 1.0, (sceneD - vd) / max(size * 1.4 + 0.22, 0.25));
+  let meltW = select(1.4, 2.6, kind <= 1);
+  let soft = smoothstep(0.0, 1.0, (sceneD - vd) / max(size * meltW + 0.22, 0.25));
   if (soft <= 0.002) { discard; }
 
   let wp = in.wp.xyz;
@@ -477,30 +505,37 @@ fn skyAmbient(z: f32) -> vec3f {
   var rgb = vec3f(0.0);
   var alpha = 0.0;
   if (kind == 0) {
-    // Wingtip / tail vortex vapor ribbon: delicate FBM-torn filament, bright forward-lit
+    // Wingtip / tail vortex vapor ribbon: delicate warped-FBM torn filament, forward-lit with sun self-shadow
     let uv = vec2f(in.q.x * (st * 0.45 + 1.0), in.q.y) * 1.5;
     let w = vec2f(fb2(uv + seed * 31.0), fb2(uv * 1.3 + seed * 17.0 + 9.0)) - 0.5;
     let m = fb2(uv * 2.1 + w * 1.8 + seed * 19.0);
+    let ms = fb2((uv + sunAxis * 0.22) * 2.1 + w * 1.8 + seed * 19.0);
+    let lit = clamp(1.0 + 2.0 * (m - ms) + 0.35 * dot(in.q, sunAxis), 0.42, 1.7);
     let fil = pow(max(1.0 - rr, 0.0), 1.6) * mix(0.60, 1.25, m);
     alpha = clamp(fil * dens * smoothstep(0.0, 0.06, age) * (1.0 - smoothstep(0.35, 1.0, age)), 0.0, 0.28);
     let phase = 0.14 + 0.90 * hg(c, 0.64);
-    rgb = (sunE * (mix(0.34, 1.0, vis) * phase) + skyAmb * 0.85) * vec3f(0.97, 0.98, 1.0);
+    rgb = (sunE * (mix(0.34, 1.0, vis) * phase) * lit + skyAmb * 0.85) * vec3f(0.97, 0.98, 1.0);
   } else if (kind == 1) {
-    // Waterfall spray, drifting air wisps & warm crash dust: torn multi-octave FBM cloudlets (never smooth circles!)
+    // Waterfall plunge-pool mist, cliff-ledge updraft wisps & warm crash dust: low-sun domain-warped FBM torn shreds
+    // (rot2 + 2-octave warp), directional sun self-shadowing, height/depth soft ground melt.  Never a smooth circle.
     let v = R_ * (in.q * vec2f(min(st + 1.0, 1.55), 1.0) * 0.85);
-    let w = vec2f(fb2(v * 1.25 + seed * 61.0), fb2(v * 1.45 + seed * 17.0 + 9.0)) - 0.5;
+    let w1 = vec2f(fb2(v * 1.25 + seed * 61.0), fb2(v * 1.45 + seed * 17.0 + 9.0)) - 0.5;
+    let w2 = vec2f(fb2(v * 2.6 + w1 * 1.7 + seed * 29.0 + 3.0), fb2(v * 2.9 - w1 * 1.5 + seed * 43.0 + 7.0)) - 0.5;
+    let w = w1 + 0.55 * w2;
     let m = fb2(v * 2.3 + w * 2.5 + seed * 37.0);
     let rrW = rr * (1.0 + 0.95 * w.x + 0.45 * w.y);
     let e = clamp(1.0 - rrW * rrW, 0.0, 1.0) * 1.25 * smoothstep(1.0, 0.62, rr) - (1.0 - m) * mix(0.62, 1.08, age);
     let wisp = smoothstep(0.0, 0.72, e) * mix(0.55, 1.35, fb2(v * 5.0 + w * 2.8 + seed * 7.0));
-    let ms = fb2((v + R_ * sunAxis * 0.28) * 2.3 + w * 2.5 + seed * 37.0);
-    let selfLit = clamp(1.0 + 1.8 * (m - ms) + 0.30 * dot(in.q, sunAxis), 0.72, 1.65);
+    let sun2d = R_ * sunAxis;
+    let ms = fb2((v + sun2d * 0.28) * 2.3 + w * 2.5 + seed * 37.0);
+    let lit = clamp(1.0 + 2.0 * (m - ms) + 0.35 * dot(in.q, sunAxis), 0.42, 1.7);
     let phase = mix(hg(c, 0.76), hg(c, -0.22), 0.24) + 0.14;
     let isDust = smoothstep(0.02, 0.25, F.sunE.w);
     let tint = mix(vec3f(0.96, 0.97, 1.0), vec3f(0.88, 0.80, 0.68), isDust);
     let Lr = sunE * (mix(0.38, 1.0, vis) * phase) + skyAmb * 0.85;
-    rgb = Lr * selfLit * tint;
-    alpha = clamp(wisp * dens * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.42, 1.0, age)), 0.0, 0.32);
+    rgb = Lr * lit * tint;
+    let wb = wfBase(wp);                                       // denser at the plunge pool, melts under the pool surface
+    alpha = clamp(wisp * dens * (1.0 + 0.7 * wb.x) * wb.y * smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.42, 1.0, age)), 0.0, 0.34);
   } else if (kind == 2) {
     // Tiny dust / snow crystals: subtle sunlit glints
     let tw = pow(0.5 + 0.5 * sin(F.time.x * 11.0 + seed * 91.0), 6.0);
@@ -525,7 +560,7 @@ fn skyAmbient(z: f32) -> vec3f {
     rgb = alb * (sunE * (mix(0.28, 1.0, vis) * lam / PI) + skyAmb * 0.85 * (0.6 + 0.4 * n.y));
     alpha = clamp(chipMask * 0.85 * dens * (1.0 - smoothstep(0.80, 1.0, age)), 0.0, 0.85);
   }
-  alpha = clamp(alpha * soft, 0.0, 1.0);
+  alpha = clamp(alpha * soft * edgeA, 0.0, 1.0);
   if (alpha <= 0.002) { discard; }
   return vec4f(rgb * alpha, alpha);
 }

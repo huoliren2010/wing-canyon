@@ -11,6 +11,10 @@
 //   F.weather.w <- packed.lensWetness ; F.lensDrops <- packed.lensDrops (32 floats @ F_OFF.lensDrops)
 //   F.camUp.w must equal renderWidth / displayWidth (DRS) so comp maps swapchain pixels to render UVs.
 //
+// v3 optics: fx.wgsl fsVol marches the SAME wide sun shadow map (binding 7) the world pass uses (14-step t^2, low-sun parity)
+// and post.wgsl `comp` carries the full low-sun film chain; the optional shadow inputs fall back to 1x1 dummies so a
+// frame without a shadow pass (or a cold start) can never produce a WebGPU validation error.
+//
 // All WebGPU enum/usage values are written as literals so the module can be syntax-checked / smoke-tested in Node.
 
 export const PARTICLE_STRIDE_BYTES = 48;
@@ -166,6 +170,7 @@ export class PostPipeline {
     this.dummyDepth = mk1('post.dummyDepth', 'depth32float', U_TEX | U_RT);
     this.dummyColorView = this.dummyColor.createView();
     this.dummyDepthView = this.dummyDepth.createView();
+    this.dummyCmp = device.createSampler({ label: 'fx.dummyCmp', compare: 'less', magFilter: 'linear', minFilter: 'linear' });
     this._initAdapt();
     return this;
   }
@@ -300,7 +305,7 @@ export class PostPipeline {
 
   // ------------------------------------------------- volumetrics + AO + FX
   recordVolAndAO(encoder, frameBuffer, shWideView, shadowCompSampler, depthView, velView, hdrTargetView) {
-    const g0 = this._fx0(frameBuffer, shadowCompSampler, shWideView);
+    const g0 = this._fx0(frameBuffer, shadowCompSampler || this.dummyCmp, shWideView || this.dummyDepthView);
     const gBase = this._fx1('fx1.base', depthView, velView, null, null);
     const gApply = this._fx1('fx1.apply', depthView, velView, null, this.views.ao);
     const gUp = this._fx1('fx1.up', depthView, velView, this.views.vol, null);

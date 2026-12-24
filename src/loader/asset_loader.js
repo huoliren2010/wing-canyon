@@ -339,6 +339,20 @@ export function sliceBinarySections(rawBuffer, manifest) {
   return { meta: manifest, sections, rawBuffer: buf };
 }
 
+// v3: optional pilot PRT-basis / wrinkle-frame buffers. They are normally sliced with every other pilot section, but
+// when pilot.json also carries an explicit `sections` table the `buffers` map is shadowed, so recover them here.
+const V3_PILOT_OPTIONAL_BUFFERS = Object.freeze(['prtBasis', 'wrinkleFrame']);
+function sliceOptionalPilotBuffers(rawBuffer, manifest, sections) {
+  const out = {};
+  const bufs = manifest?.buffers;
+  if (!bufs || typeof bufs !== 'object' || Array.isArray(bufs)) return out;
+  for (const name of V3_PILOT_OPTIONAL_BUFFERS) {
+    if (sections?.[name] || !bufs[name] || typeof bufs[name] !== 'object') continue;
+    out[name] = sliceBinarySections(rawBuffer, { buffers: { [name]: bufs[name] } }).sections[name];
+  }
+  return out;
+}
+
 function inferMimeType(relPath) {
   const clean = relPath.split(/[?#]/, 1)[0];
   const dot = clean.lastIndexOf('.');
@@ -578,14 +592,19 @@ export class AssetLoader {
       phaseLabel: options.phaseLabel ?? 'pilot:bin'
     });
     const sliced = sliceBinarySections(bytes, manifest);
-    return {
-      ...sliced.sections,
+    const v3Extra = sliceOptionalPilotBuffers(sliced.rawBuffer, manifest, sliced.sections);
+    const v3Sections = Object.keys(v3Extra).length ? { ...sliced.sections, ...v3Extra } : sliced.sections;
+    const pilotObj = {
+      ...v3Sections,
       vertexCount: manifest.vertexCount ?? (sliced.sections.rest ? (sliced.sections.rest.length / 4) | 0 : 0),
       cageCount: manifest.cageCount ?? (sliced.sections.cageNodes ? (sliced.sections.cageNodes.length / 4) | 0 : 0),
       anchor: manifest.anchor ?? null,
       meta: sliced.meta,
-      sections: sliced.sections
+      sections: v3Sections
     };
+    // non-circular alias for main.js (`loaded.pilot.mesh`): every section incl. prtBasis / wrinkleFrame
+    pilotObj.mesh = { meta: sliced.meta, ...v3Sections, vertexCount: pilotObj.vertexCount, cageCount: pilotObj.cageCount, anchor: pilotObj.anchor };
+    return pilotObj;
   }
 
   async loadWorld(runId = 'fjord', options = {}) {
@@ -706,7 +725,10 @@ export class AssetLoader {
    */
   async loadV2WorldPack(manifest, runId = 'fjord', options = {}) {
     const v2 = manifest?.v2;
-    if (!v2 || typeof v2 !== 'object') return null;
+    if (!v2 || typeof v2 !== 'object') {
+      // v3-only manifests still get their suit art (backwards compatible: null when neither v2 nor v3PilotArt exists)
+      return this.loadV3PilotArt(manifest, options);
+    }
 
     const cfg = RUN_CONFIGS[runId] || RUN_CONFIGS.fjord;
     const protoCache = options.prototypesCache ?? (this._v2ProtoCache ??= { data: null });
@@ -765,16 +787,17 @@ export class AssetLoader {
     };
 
     const envPath = v2.textures?.envPrefiltered?.[runId] ?? cfg.envTex;
-    const [prototypes, sharedTex, instances, envTex] = await Promise.all([
+    const [prototypes, sharedTex, instances, envTex, suitArt] = await Promise.all([
       loadPrototypes(),
       loadSharedTextures(),
       loadRunInstances(),
       envPath
         ? this.loadImageBitmap(envPath, { ...options, phaseLabel: `v2:${runId}:env` })
-        : Promise.resolve(null)
+        : Promise.resolve(null),
+      this.loadV3PilotArt(manifest, options)
     ]);
 
-    return {
+    const pack = {
       prototypes,
       instances,
       envTex,
@@ -785,5 +808,77 @@ export class AssetLoader {
       foliageAlb: sharedTex.foliageAlb,
       foliageNrm: sharedTex.foliageNrm
     };
+    if (suitArt) {
+      pack.suitArtAlbBitmaps = suitArt.suitArtAlbBitmaps;
+      pack.suitArtNrmBitmaps = suitArt.suitArtNrmBitmaps;
+    }
+    return pack;
   }
+
+  /**
+   * v3 pilot suit art: `manifest.v3PilotArt = { alb: [5 pngs], nrm: [5 pngs] }` is decoded in parallel into
+   * `suitArtAlbBitmaps` / `suitArtNrmBitmaps` (colorSpaceConversion:'none', premultiplyAlpha:'none') and cached on the
+   * loader so `switchRun` never re-decodes them. Returns null when `manifest.v3PilotArt` is absent (100% backwards compatible).
+   */
+  async loadV3PilotArt(manifest, options = {}) {
+    const art = manifest?.v3PilotArt;
+    if (!art || typeof art !== 'object') return null;
+    const albPaths = Array.isArray(art.alb) ? art.alb : [];
+    const nrmPaths = Array.isArray(art.nrm) ? art.nrm : [];
+    if (!albPaths.length && !nrmPaths.length) return null;
+    const cache = options.suitArtCache ?? (this._v3ArtCache ??= { promise: null, key: '' });
+    const key = JSON.stringify([albPaths, nrmPaths]);
+    if (!cache.promise || cache.key !== key) {
+      cache.key = key;
+      cache.promise = Promise.all([
+        this.loadImageBitmapArray(albPaths, { ...options, phaseLabel: 'v3:suitAlb' }),
+        this.loadImageBitmapArray(nrmPaths, { ...options, phaseLabel: 'v3:suitNrm' })
+      ]).then(([suitArtAlbBitmaps, suitArtNrmBitmaps]) => ({ suitArtAlbBitmaps, suitArtNrmBitmaps }));
+      cache.promise.catch(() => { if (cache.key === key) cache.promise = null; });
+    }
+    return cache.promise;
+  }
+
+  /**
+   * Convenience orchestration: manifest + probes + pilot + world (+ v2 world pack incl. v3 suit art) for one run.
+   * The manifest, the shared v2 prototype/texture bitmaps and the v3 suit-art bitmaps stay cached for `switchRun`.
+   */
+  async loadAssets(runId = 'fjord', options = {}) {
+    const manifest = options.manifest
+      ?? await this.fetchJson(options.manifestJson ?? 'assets/manifest.json', { ...options, phaseLabel: 'manifest' });
+    this._manifest = manifest;
+    const sub = { ...options };
+    delete sub.manifest;
+    delete sub.manifestJson;
+    const [probes, pilot, world, v2] = await Promise.all([
+      this.loadProbes(runId, sub),
+      this.loadPilot(sub),
+      this.loadWorld(runId, sub),
+      this.loadV2WorldPack(manifest, runId, sub)
+    ]);
+    return { manifest, runId, probes, pilot, world, v2 };
+  }
+
+  /** Load only the per-run pieces (probes, world, v2 instances); shared bitmaps / suit art come from the caches. */
+  async switchRun(runId = 'fjord', options = {}) {
+    const manifest = options.manifest ?? this._manifest
+      ?? await this.fetchJson(options.manifestJson ?? 'assets/manifest.json', { ...options, phaseLabel: 'manifest' });
+    this._manifest = manifest;
+    const sub = { ...options };
+    delete sub.manifest;
+    delete sub.manifestJson;
+    const [probes, world, v2] = await Promise.all([
+      this.loadProbes(runId, sub),
+      this.loadWorld(runId, sub),
+      this.loadV2WorldPack(manifest, runId, sub)
+    ]);
+    return { manifest, runId, probes, world, v2 };
+  }
+}
+
+/** Module-level convenience: `await loadAssets('fjord', { baseUri })`. */
+export async function loadAssets(runId = 'fjord', options = {}) {
+  const { loader: given, ...rest } = options;
+  const loader = given ?? new AssetLoader(rest);
+  return loader.loadAssets(runId, rest);
 }

@@ -9,8 +9,13 @@
 //   blur    14-sample dual-sum (foreground/background) shutter integration
 //   downK/down/up   Karis-weighted 13-tap bloom downsample / plain 13-tap / 3x3 tent (additive) upsample
 //   adapt   1x1 auto-exposure (35 zones) + sun occlusion (49-tap disc, 64-tap 4deg corona)
-//   comp    barrel + CA, anti-ringing CAS, silhouette AA, star glare, dust, droplets,
-//           3-zone WB, ACES + peak recovery, film grain, sRGB OETF
+//   comp    barrel + edge-only lateral CA, 5-tap B-spline optical-centre presence, depth-gated edge-directed
+//           silhouette AA (jag), ringing-free clamped unsharp mask, partial-sun diffraction star + dust bokeh (gh),
+//           droplets, surround local contrast, 3-zone WB, film toe + ACES, spatiotemporal grain, IEC sRGB OETF
+//
+// Velocity tags (written by the world/pilot passes): PILOT 0.985 never streaks (tack-sharp athlete), SPRAY/foliage 0.970
+// is TAA-sparkle protected, WORLD 1.0 carries the 180-degree shutter streak (F.rush) for rocks, grass, boughs.
+// Tint uniformity: no derivative instructions anywhere in this file; all fetches are textureLoad / textureSampleLevel.
 //
 // Bind layout (explicit layouts created by PostPipeline):
 //   @group(0) 0 Frame uniform | 1 linear clamp sampler
@@ -391,6 +396,8 @@ fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
   // 35-zone (7x5) centre/lower-weighted log-luminance meter
   var sumL = 0.0;
   var sumW = 0.0;
+  var sumHi = 0.0;
+  var sumLum = 0.0;
   for (var j = 0; j < 5; j = j + 1) {
     for (var i = 0; i < 7; i = i + 1) {
       let u = (f32(i) + 0.5) / 7.0;
@@ -405,9 +412,14 @@ fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
       l = clamp(l * 0.25, 1e-4, 10.0);
       sumL = sumL + w * log(l);
       sumW = sumW + w;
+      sumHi = sumHi + w * l * l;
+      sumLum = sumLum + w * l;
     }
   }
-  let logL = sumL / sumW;
+  // canyon-aware centre-weighted log meter + a gentle highlight hold-back: a bright fjord sea / sun-glint zone
+  // pulls exposure down a little so it never blows out, while the shaded gorge keeps its +0.33 stop lift in comp.
+  let hiL = clamp(sumHi / max(sumLum, 1e-5), 1e-4, 10.0);
+  let logL = mix(sumL / sumW, log(hiL), 0.16);
 
   // sun occlusion: 49-tap depth query around the disc, 64-tap 4 degree corona
   var openD = 0.0;
@@ -468,6 +480,31 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   return textureSampleLevel(tSrc, sampL, uv, 0.0).rgb + bm * textureSampleLevel(tBloom, sampL, uv, 0.0).rgb;
 }
 
+// 5-tap B-spline (Jimenez) optical-centre resampler: positive-lobe cubic, no ringing; the unsharp mask restores the bite.
+fn pc(uv: vec2f, bm: f32) -> vec3f {
+  let dimsF = vec2f(textureDimensions(tSrc));
+  let pos = uv * dimsF;
+  let c = floor(pos - 0.5) + 0.5;
+  let f = pos - c;
+  let f2 = f * f;
+  let f3 = f2 * f;
+  let w0 = (vec2f(1.0) - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  let w1 = (vec2f(4.0) - 6.0 * f2 + 3.0 * f3) / 6.0;
+  let w2 = (vec2f(1.0) + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+  let w3 = f3 / 6.0;
+  let w12 = w1 + w2;
+  let t12 = (c + w2 / w12) / dimsF;
+  let t0 = (c - 1.0) / dimsF;
+  let t3 = (c + 2.0) / dimsF;
+  var r = textureSampleLevel(tSrc, sampL, vec2f(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y);
+  r = r + textureSampleLevel(tSrc, sampL, vec2f(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y);
+  r = r + textureSampleLevel(tSrc, sampL, vec2f(t12.x, t12.y), 0.0).rgb * (w12.x * w12.y);
+  r = r + textureSampleLevel(tSrc, sampL, vec2f(t3.x, t12.y), 0.0).rgb * (w3.x * w12.y);
+  r = r + textureSampleLevel(tSrc, sampL, vec2f(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
+  let ws = (w12.x * w0.y) + (w0.x * w12.y) + (w12.x * w12.y) + (w3.x * w12.y) + (w12.x * w3.y);
+  return min(max(r / ws, vec3f(0.0)), vec3f(2000.0)) + bm * textureSampleLevel(tBloom, sampL, uv, 0.0).rgb;
+}
+
 @fragment fn comp(in: VOut) -> @location(0) vec4f {
   let rdims = vec2f(textureDimensions(tSrc));
   let idims = vec2i(textureDimensions(tSrc));
@@ -477,76 +514,93 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   let bm = select(0.14, F.jitterEx.y, F.jitterEx.y > 0.0);
   let wet = clamp(F.weather.w, 0.0, 1.0);
 
-  // --- wide-angle action-cam barrel + radial chromatic aberration
-  let k = 0.045;
-  let ca = 0.0032;
+  // --- subtle wide-angle barrel (F.shadowP.z overrides) + edge-only lateral chromatic aberration
+  let kBar = select(0.034, clamp(F.shadowP.z, 0.0, 0.12), F.shadowP.z > 0.0);
   let p = (uv * 2.0 - vec2f(1.0)) * vec2f(asp, 1.0);
   let r2 = dot(p, p) / (asp * asp + 1.0);
-  let pG = p * ((1.0 + k * r2) / (1.0 + k));
+  let pG = p * ((1.0 + kBar * r2) / (1.0 + kBar));
+  let caShiftPx = length(pG) * 0.0014 * r2 * 0.5 * rdims.y;           // actual R/B displacement in render pixels
+  let ca = 0.0014 * smoothstep(0.12, 0.34, caShiftPx);                // only where the fringe exceeds ~0.12 px
   let pR = pG * (1.0 + ca * r2);
   let pB = pG * (1.0 - ca * r2);
   let uvG = (pG / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
   let uvR = (pR / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
   let uvB = (pB / vec2f(asp, 1.0)) * 0.5 + vec2f(0.5);
 
-  // --- exposure
+  // --- exposure (canyon-aware: +0.33 stop lift in a deep shaded gorge)
   let ad = textureLoad(tAdapt, vec2i(0), 0);
   let avgL = exp(ad.r);
   let probeLuma = F.probesPilot[3].w;
-  let probeGloom = select(0.0, 0.35 * smoothstep(0.12, 0.04, probeLuma), probeLuma > 1e-5);
-  let meterGloom = mix(0.35, 0.0, smoothstep(0.06, 0.55, avgL));     // +0.35 stop lift in gorge shadow
+  let probeGloom = select(0.0, 0.33 * smoothstep(0.12, 0.04, probeLuma), probeLuma > 1e-5);
+  let meterGloom = mix(0.33, 0.0, smoothstep(0.06, 0.55, avgL));
   let gloom = max(probeGloom, meterGloom);
   let gain = select(1.0, F.camPos.w, F.camPos.w > 0.01);
   let expo = clamp(0.19 / avgL * exp2(gloom) * gain, 0.005, 64.0);
-  let openS = ad.g;
+  let sunVis = ad.g;                                                  // 0 = sun fully hidden, 1 = fully open
   let nearS = ad.b;
 
-  // --- scene taps (render-resolution texels)
+  // --- scene taps (render-resolution texels): B-spline presence in the optical centre
   let tx = 1.0 / rdims;
-  let cG = hdrAt(uvG, bm);
-  let c0 = vec3f(hdrAt(uvR, bm).r, cG.g, hdrAt(uvB, bm).b) * expo;
+  let ctr = 1.0 - smoothstep(0.20, 0.85, sqrt(r2));
+  let cGb = hdrAt(uvG, bm);
+  let cGp = pc(uvG, bm);
+  let cG = mix(cGb, cGp, 0.35 + 0.30 * ctr);
+  let c0 = vec3f(cG.r + (hdrAt(uvR, bm).r - cGb.r), cG.g, cG.b + (hdrAt(uvB, bm).b - cGb.b)) * expo;
   let cN = hdrAt(uvG + vec2f(0.0, -tx.y), bm) * expo;
   let cS = hdrAt(uvG + vec2f(0.0, tx.y), bm) * expo;
   let cE = hdrAt(uvG + vec2f(tx.x, 0.0), bm) * expo;
   let cW = hdrAt(uvG + vec2f(-tx.x, 0.0), bm) * expo;
 
-  // --- silhouette detection (pilot <-> streaked cliff) via velocity tag + depth
+  // --- jag: depth-gated, edge-directed silhouette AA (athlete outline vs motion-blurred rock / foliage).
+  //     Gated on the pilot velocity tag and on a foreground (< 11 m) vs background depth-ratio step, so suit
+  //     emblems, seams, rock cracks and far ridge lines are never touched.
   let ab = projAB();
   let ip = clamp(vec2i(uvG * rdims), vec2i(0), idims - vec2i(1));
   let vC = textureLoad(tVel, ip, 0);
   let dC = linD(depthPx(ip, idims), ab);
   var edge = 0.0;
+  var egrad = vec2f(0.0);
   let nbr = array<vec2i, 4>(vec2i(0, -1), vec2i(0, 1), vec2i(1, 0), vec2i(-1, 0));
   for (var n = 0; n < 4; n = n + 1) {
     let q = clamp(ip + nbr[n], vec2i(0), idims - vec2i(1));
     let vq = textureLoad(tVel, q, 0);
     let dq = linD(depthPx(q, idims), ab);
     let pilotEdge = select(0.0, 1.0, isPilot(vq.z) != isPilot(vC.z));
-    let depthEdge = smoothstep(0.10, 0.35, abs(log2((dq + 0.1) / (dC + 0.1))));
-    edge = max(edge, max(pilotEdge, depthEdge * 0.6));
+    let nr = max(dq, dC) / max(min(dq, dC), 0.05);                   // background / foreground depth ratio
+    let fgNear = 1.0 - smoothstep(9.0, 11.0, min(dq, dC));           // foreground inside 11 m
+    let depthEdge = smoothstep(1.10, 1.55, nr) * fgNear;
+    let en = max(pilotEdge, depthEdge * 0.75);
+    edge = max(edge, en);
+    egrad = egrad + vec2f(nbr[n]) * en;
   }
+  let tl = length(egrad);
+  let tdir = select(vec2f(0.0), vec2f(-egrad.y, egrad.x) / max(tl, 1e-4), tl > 0.05);
+  let jagS = 0.5 * (hdrAt(uvG + tdir * tx * 0.8, bm) + hdrAt(uvG - tdir * tx * 0.8, bm)) * expo;
+  let c0j = mix(c0, mix(c0, jagS, 0.65), edge);
 
-  // --- anti-ringing contrast-adaptive sharpening (5-tap, in compressed space)
-  let cc0 = c0 / (1.0 + luma(c0));
+  // --- ringing-free clamped 4-neighbour unsharp mask in compressed (tone-mapped) space.
+  //     Dark undershoot is limited to lb in [-0.1875, 0] of the local range, bright overshoot is forbidden,
+  //     and tiny deltas (TAA / dither noise) are rejected so only real micro-contrast is lifted.
+  let cc0 = c0j / (1.0 + luma(c0j));
   let ccN = cN / (1.0 + luma(cN));
   let ccS = cS / (1.0 + luma(cS));
   let ccE = cE / (1.0 + luma(cE));
   let ccW = cW / (1.0 + luma(cW));
-  let mn = min(min(ccN, ccS), min(min(ccE, ccW), cc0));
-  let mx = max(max(ccN, ccS), max(max(ccE, ccW), cc0));
-  let amp = sqrt(clamp(min(mn, vec3f(1.0) - mx) / max(mx, vec3f(1e-4)), vec3f(0.0), vec3f(1.0)));
-  let sharp = clamp(select(0.45, F.shadowP.w, F.shadowP.w > 0.0), 0.0, 1.0);
-  let wgt = amp * (-1.0 / mix(8.0, 5.0, sharp)) * (1.0 - edge);
-  var cs = (cc0 + (ccN + ccS + ccE + ccW) * wgt) / (vec3f(1.0) + 4.0 * wgt);
-  cs = clamp(cs, mn, mx);
-  let aa = (cc0 * 2.0 + ccN + ccS + ccE + ccW) / 6.0;      // silhouette AA: soften only on tag/depth edges
-  cs = mix(cs, aa, edge * 0.55);
+  let mn = min(min(ccN, ccS), min(ccE, ccW));
+  let mx = max(max(ccN, ccS), max(ccE, ccW));
+  let dl = cc0 - (ccN + ccS + ccE + ccW) * 0.25;
+  let nrej = smoothstep(0.0025, 0.020, abs(luma(dl)));
+  let sharp = clamp(select(0.35, F.shadowP.w, F.shadowP.w > 0.0), 0.0, 1.0);
+  let amtU = (0.40 + 1.20 * sharp) * (1.0 - edge);
+  let lb = -0.1875 * nrej;
+  var cs = cc0 + dl * amtU * nrej;
+  cs = clamp(cs, min(mn, cc0) + lb * (mx - mn), max(mx, cc0));
   var col = cs / max(vec3f(1.0) - vec3f(luma(cs)), vec3f(1e-3));
 
   // --- wet lens veil
   col = mix(col, textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb * expo * 1.6, 0.22 * wet) + vec3f(0.006) * wet;
 
-  // --- diffraction star-rays + veiling glare (peak when the sun grazes a ridge / arch)
+  // --- gh: partial-sun diffraction star spikes + veiling glare (peak when a cliff edge / arch half-eclipses the sun)
   let ss = sunScreen();
   let sunFront = smoothstep(0.1, 0.85, dot(F.camFwd.xyz, F.sunDir.xyz));
   var sunLit = 0.0;
@@ -557,7 +611,7 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
     let r = length(pa);
     let roll = atan2(F.camRight.z, F.camUp.z);
     let th = atan2(pa.y, pa.x) + roll;
-    // Irregular multi-length diffraction rays (low-sun calibration) peaking on partial occlusion
+    // irregular multi-length asymmetric rays
     let ak = round((th + 0.31) * 2.5464791);
     let da = th + 0.31 - ak / 2.5464791;
     let hr = fract(sin((ak + 7.0) * 12.9898) * 43758.5453);
@@ -565,22 +619,22 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
     let sharpRay = exp(-pow(r * sin(da) / (0.0020 + 0.0034 * exp(-r * 28.0)), 2.0)) * pow(max(1.0 - r / rayLen, 0.0), 1.55);
     let cs3 = abs(cos(3.0 * th));
     let spike = pow(cs3, 56.0) * 0.55 + sharpRay * 1.15;
-    let peak = 4.0 * openS * (1.0 - openS);
-    let vz = pow(max(openS, 0.0), 0.92);
-    let starAmp = 0.20 * vz + 2.35 * peak;
+    let half_ = 4.0 * sunVis * (1.0 - sunVis);                        // 1 when the disc is half eclipsed
+    let vz = pow(max(sunVis, 0.0), 0.92);
+    let starAmp = 0.20 * vz + 2.35 * half_;
     let star = spike * 0.055 / (r + 0.012) * exp(-r * 2.8);
-    let halo = exp(-r * 3.2) * 0.055 * nearS * (1.0 - 0.45 * openS) + exp(-r * 14.0) * 0.26 * peak;
+    let halo = exp(-r * 3.2) * 0.055 * nearS * (1.0 - 0.45 * sunVis) + exp(-r * 14.0) * 0.26 * half_;
     let scRaw = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
     let sc = mix(scRaw, vec3f(1.0), 0.48);
     col = col + sc * (star * starAmp + halo) * sunLit;
   }
 
-  // --- 6 front-element dust specks (out-of-focus hex bokeh, only visible when lit)
+  // --- 6 front-element dust specks (out-of-focus hex bokeh; light up only when the sun nears their screen position)
   var dust = array<vec4f, 6>(
     vec4f(0.18, 0.27, 0.030, 0.0), vec4f(0.77, 0.19, 0.022, 1.0), vec4f(0.64, 0.71, 0.036, 2.0),
     vec4f(0.31, 0.78, 0.018, 3.0), vec4f(0.90, 0.58, 0.026, 4.0), vec4f(0.47, 0.12, 0.014, 5.0));
   let sunProximity = select(0.0, exp(-length((uv - ss.xy) * vec2f(asp, 1.0)) * 3.4), ss.z > 0.0);
-  let dustLight = (0.85 * openS + 0.25 * nearS) * sunFront * sunLit * sunProximity;
+  let dustLight = (0.85 * sunVis + 0.25 * nearS) * sunFront * sunLit * sunProximity;
   if (dustLight > 0.002) {
     for (var i = 0; i < 6; i = i + 1) {
       let dd = (uv - dust[i].xy) * vec2f(asp, 1.0);
@@ -625,34 +679,37 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   let soil = clamp(F.sunE.w, 0.0, 1.0);
   col = mix(col, col * vec3f(0.74, 0.64, 0.52), soil * 0.45 * smoothstep(0.3, 1.0, r2));
 
-  // --- local surround tone lifting: lift backlit gorge walls, pines & pilot without washing out sky
-  let surL = max(luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo, 0.012);
+  // --- surround local contrast (wd = low-res mip luminance): lift backlit gorge walls, pines & pilot,
+  //     hold bright open sky / sea back so highlights never wash out
+  let wd = max(luma(textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb) * expo, 0.012);
   let skyM = smoothstep(SKY_D * 0.8, SKY_D, dC);
   let liftPow = mix(0.10, 0.17, sunFront * sunLit) * (1.0 - skyM);
-  let surroundLift = clamp(pow(surL / 0.24, -liftPow), 0.90, 1.42);
-  col = col * mix(1.0, surroundLift, smoothstep(0.65, 0.04, surL));
+  let surroundLift = clamp(pow(wd / 0.24, -liftPow), 0.90, 1.42);
+  col = col * mix(1.0, surroundLift, smoothstep(0.65, 0.04, wd));
+  col = col * (1.0 - 0.07 * smoothstep(1.1, 4.0, wd));                 // bright-surround holdback
 
-  // --- 3-zone film white balance: warm sunlit granite / lifted neutral gorge shadow / cool distant fjord air
-  let farW = smoothstep(140.0, 780.0, dC);
+  // --- 3-zone film white balance read from the surround light:
+  //     near sunlit = warm-neutral, near canyon shade = cool sky fill balanced by warm rock bounce,
+  //     far (> ~1800 m) = clean Rayleigh sky blue (green held up: no violet cast)
+  let farW = smoothstep(160.0, 1800.0, dC);
   let nearW = 1.0 - farW;
   let amb = clamp(vC.w, 0.0, 1.0);
   let sunW = nearW * (1.0 - smoothstep(0.32, 0.78, amb));
   let shdW = nearW - sunW;
-  var g = sunW * vec3f(1.028, 0.996, 0.945) + shdW * vec3f(1.058, 1.005, 0.935) + farW * vec3f(0.915, 0.998, 1.125);
+  var g = sunW * vec3f(1.022, 0.998, 0.950) + shdW * vec3f(1.045, 1.004, 0.948) + farW * vec3f(0.945, 1.004, 1.080);
   g = mix(g, vec3f(1.0), skyM);
   col = col * g * (luma(col) / max(luma(col * g), 1e-4));
-  // Subtle warm lift in shaded near rock so gneiss walls & green-gold pines read vividly
-  col = col * (1.0 + 0.08 * shdW);
+  col = col * (1.0 + 0.08 * shdW);                                    // warm lift in shaded near rock
 
-  // Subtle lens vignette + film toe contrast (low-sun look)
+  // --- lens vignette + film toe contrast BEFORE the ACES shoulder (rich deep shadows, saturated colour)
   col = col * (1.0 - 0.16 * pow(clamp(r2, 0.0, 1.2), 1.3));
   {
     let lc = vec3f(max(luma(col), 1e-4));
-    col = col * pow(min(mix(col, lc, 0.62) / 0.36, vec3f(1.0)), vec3f(mix(0.16, 0.12, openS)));
+    col = col * pow(min(mix(col, lc, 0.6) / 0.36, vec3f(1.0)), vec3f(mix(0.22, 0.18, sunVis)));
   }
 
-  // --- ACES + peak recovery + pure Nordic sky-blue chroma balance + fine 35mm grain + OETF
-  var mapped = toneMap(col * 1.05);
+  // --- ACES + peak recovery + pure Nordic sky-blue chroma balance + luminance-weighted grain + exact IEC sRGB
+  var mapped = toneMap(col * 1.06);
   let ym = luma(mapped);
   let co = clamp((mapped.b - mapped.r) / (mapped.b + 0.001), 0.0, 1.0);
   let wb = (skyM + 0.35 * (1.0 - skyM) * farW) * smoothstep(0.03, 0.24, co);
@@ -662,6 +719,6 @@ fn hdrAt(uv: vec2f, bm: f32) -> vec3f {
   let lum = luma(o);
   let n = ign(in.pos.xy, F.time.w) + ign(in.pos.yx * 1.37 + vec2f(41.0, 7.0), F.time.w + 31.0) - 1.0;
   let gw = 0.32 + 1.0 * (1.0 - 0.55 * lum) * sqrt(lum + 0.02);
-  o = o + vec3f(n * 0.013 * gw);
+  o = o + vec3f(n * 0.012 * gw);
   return vec4f(clamp(o, vec3f(0.0), vec3f(1.0)), 1.0);
 }

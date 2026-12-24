@@ -138,7 +138,7 @@ test('CinemaDirector: Opening Jump Reveal silhouettes against low sun and blends
   const c0 = director.enhanceCamera(launch.baseCamera, launch.simState, track, dt);
   assertOrthonormalRightHanded(c0, 'launch');
   assert.ok(director.openingWeight > 0.99, `expected openingWeight≈1 at startS, got ${director.openingWeight}`);
-  assert.ok(c0.fovYRad > launch.baseCamera.fovYRad - 0.1, 'opening starts wide');
+  assert.ok(c0.fovYRad >= 60.5 * DEG, `opening starts wide (>= ~61°), got ${(c0.fovYRad / DEG).toFixed(2)}°`);
   assert.ok(vDot(c0.fwd, track.sunDir) > 0.35, `expected pilot backlit against low sun, dot=${vDot(c0.fwd, track.sunDir)}`);
   assert.ok(track.rockSignedDistance(...c0.pos).dist > 0.5, 'opening camera stays clear of cliff rock');
 
@@ -155,8 +155,10 @@ test('CinemaDirector: Opening Jump Reveal silhouettes against low sun and blends
     prev = cam;
     if (s >= 110) {
       assert.equal(director.openingWeight, 0);
-      assert.ok(vLen(vSub(cam.pos, baseCamera.pos)) < 1e-5, `expected seamless handoff at s=${s}`);
-      assert.ok(Math.abs(cam.fovYRad - baseCamera.fovYRad) < 1e-5);
+      // seamless handoff into the intimate action-cam chase: 2.75 - 3.15 m behind the pilot, 55° - 61° FOV
+      const dChase = vLen(vSub(cam.pos, simState.pos));
+      assert.ok(dChase > 2.5 && dChase < 3.4, `expected intimate chase distance at s=${s}, got ${dChase.toFixed(3)}m`);
+      assert.ok(cam.fovYRad >= 55 * DEG - 1e-4 && cam.fovYRad <= 61 * DEG + 1e-4, `chase FOV ${(cam.fovYRad / DEG).toFixed(2)}°`);
     }
   }
   assert.ok(maxStep < 2.2, `unexpected opening camera jump: ${maxStep.toFixed(2)}m`);
@@ -278,12 +280,66 @@ test('CinemaDirector: proximity shake & G-breathing engage without fighting calm
   const cIntense = dIntense.enhanceCamera(intense.baseCamera, intense.simState, track, 1 / 60);
   const cHelmet = dHelmet.enhanceCamera(helmet.baseCamera, helmet.simState, track, 1 / 60);
 
-  assert.equal(vLen(vSub(cCalm.pos, calm.baseCamera.pos)), 0, 'calm cruise leaves baseCamera untouched');
+  // calm Helmet POV is left exactly as the sim supplied it; calm Chase is only re-framed (no shake) to the action-cam distance
+  const calmHelmet = makeSimState(track, 1000, 12.3, { mode: 1, wallProx: 28, gLoad: 1.0 });
+  const cCalmHelmet = new CinemaDirector().enhanceCamera(calmHelmet.baseCamera, calmHelmet.simState, track, 1 / 60);
+  assert.equal(vLen(vSub(cCalmHelmet.pos, calmHelmet.baseCamera.pos)), 0, 'calm helmet cruise leaves baseCamera untouched');
+  const calmDist = vLen(vSub(cCalm.pos, calm.simState.pos));
+  assert.ok(calmDist >= 2.74 && calmDist <= 3.16, `calm chase distance ${calmDist.toFixed(3)}m must sit in 2.75-3.15m`);
   assert.ok(vLen(vSub(cIntense.pos, intense.baseCamera.pos)) > 0.03, 'chase camera shakes under 1.2m prox & 3.3G');
   assert.ok(vLen(vSub(cHelmet.pos, helmet.baseCamera.pos)) < 0.06, 'helmet POV stays visor-safe');
   assert.ok(cIntense.fovYRad > cCalm.fovYRad, 'G-breathing widens FOV slightly');
   assertOrthonormalRightHanded(cIntense, 'intense-chase');
   assertOrthonormalRightHanded(cHelmet, 'intense-helmet');
+});
+
+test('CinemaDirector: intimate low-sun action-cam chase framing (2.75-3.15 m, 55°-61° FOV, bank-coupled shoulder)', () => {
+  const track = createTrack('fjord');
+  const dt = 1 / 60;
+  const director = new CinemaDirector();
+  let minD = Infinity;
+  let maxD = -Infinity;
+  let minFov = Infinity;
+  let maxFov = -Infinity;
+  let prev = null;
+  let maxStep = 0;
+  for (let i = 0; i < 700; i++) {
+    const s = 200 + i * 1.5;
+    const { baseCamera, simState } = makeSimState(track, s, i * dt, { mode: 0, wallProx: 30, gLoad: 1.0, airspeed: 40 + 40 * Math.min(1, i / 400) });
+    const cam = director.enhanceCamera(baseCamera, simState, track, dt);
+    assertOrthonormalRightHanded(cam, `frame/s=${s.toFixed(0)}`);
+    const d = vLen(vSub(cam.pos, simState.pos));
+    minD = Math.min(minD, d);
+    maxD = Math.max(maxD, d);
+    minFov = Math.min(minFov, cam.fovYRad);
+    maxFov = Math.max(maxFov, cam.fovYRad);
+    if (prev) maxStep = Math.max(maxStep, vLen(vSub(cam.pos, prev.pos)));
+    prev = cam;
+  }
+  assert.ok(minD > 2.6 && maxD < 3.3, `chase distance range ${minD.toFixed(3)}..${maxD.toFixed(3)} m`);
+  assert.ok(minFov >= 55 * DEG - 1e-4 && maxFov <= 61 * DEG + 1e-4, `chase FOV ${(minFov / DEG).toFixed(2)}..${(maxFov / DEG).toFixed(2)}°`);
+  assert.ok(maxStep < 2.6, `framing is spring-smoothed, max step ${maxStep.toFixed(2)} m`);
+
+  // a hard right bank shoulders the lens toward the carve and lowers it; the mirrored bank mirrors the offset
+  const mk = (bank) => {
+    const d = new CinemaDirector();
+    const st = makeSimState(track, 1500, 30, { mode: 0, wallProx: 3, gLoad: 1.0, airspeed: 70 });
+    st.simState.bank = bank;
+    let cam;
+    for (let i = 0; i < 90; i++) {
+      st.simState.t += dt;
+      cam = d.enhanceCamera(st.baseCamera, st.simState, track, dt);
+    }
+    return { cam, st, d };
+  };
+  const R = mk(55 * DEG);
+  const L = mk(-55 * DEG);
+  const flat = mk(0);
+  const lateral = (o) => vDot(vSub(o.cam.pos, o.st.simState.pos), o.st.baseCamera.right); // world-lateral (the lens re-aims at the pilot)
+  assert.ok(lateral(R) > lateral(flat) + 0.15, 'right bank shifts the lens right');
+  assert.ok(lateral(L) < lateral(flat) - 0.15, 'left bank shifts the lens left');
+  assert.ok(vDot(vSub(R.cam.pos, flat.cam.pos), [0, 0, 1]) < 0.01, 'carve lowers / never raises the lens');
+  assert.ok(R.d.chaseDistance >= 2.75 && R.d.chaseDistance <= 3.15, 'carve distance stays inside the action-cam band');
 });
 
 test('FlightControls: keyboard, bullet-time 0.28x, actions, pointer curve & gamepad bounds', () => {
