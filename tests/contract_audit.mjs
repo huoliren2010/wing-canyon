@@ -52,6 +52,9 @@ const OWNERSHIP = Object.freeze({
   'feat/aero-xpbd-sim': [/^src\/sim\/(aero|feel|skeleton|membrane|crash_xpbd|flight_world)\.js$/, /^tests\/sim\.test\.mjs$/],
   'feat/baker-audio-ui': [/^pipeline\/bake_all_gpu\.py$/, /^pipeline\/bake_audio\.py$/, /^assets\//, /^src\/audio\/sound\.js$/,
     /^src\/ui\/(hud_telemetry|clip_recorder)\.js$/, /^src\/main\.js$/, /^index\.html$/],
+  'feat/proximity-ghost': [/^src\/game\/proximity_ghost\.js$/, /^tests\/proximity_ghost\.test\.mjs$/],
+  'feat/camera-director-input': [/^src\/game\/camera_director\.js$/, /^src\/ui\/controls_input\.js$/, /^tests\/camera_director\.test\.mjs$/],
+  'feat/pages-bundle-guard': [/^src\/loader\/asset_loader\.js$/, /^scripts\/verify_pages_ready\.mjs$/, /^tests\/asset_loader\.test\.mjs$/],
   [SELF_BRANCH]: [/^tests\/contract_audit\.mjs$/, /^scripts\/headless_render_qa\.py$/],
 });
 

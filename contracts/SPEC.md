@@ -24,6 +24,18 @@
    - `pipeline/bake_all_gpu.py`, `pipeline/bake_audio.py`, `assets/*`
    - `src/audio/sound.js`, `src/ui/hud_telemetry.js`, `src/ui/clip_recorder.js`, `src/main.js`, `index.html`
 
+5. **`feat/proximity-ghost` (Codex / GPT)**:
+   - `src/game/proximity_ghost.js`
+   - `tests/proximity_ghost.test.mjs`
+6. **`feat/camera-director-input` (Codex / GPT)**:
+   - `src/game/camera_director.js`, `src/ui/controls_input.js`
+   - `tests/camera_director.test.mjs`
+7. **`feat/pages-bundle-guard` (Codex / GPT)**:
+   - `src/loader/asset_loader.js`, `scripts/verify_pages_ready.mjs`
+   - `tests/asset_loader.test.mjs`
+8. **`feat/headless-gpu-qa` (Codex / GPT)**:
+   - `scripts/headless_render_qa.py`, `tests/contract_audit.mjs`
+
 ## 4. Mandatory Validation Before Branch Push
 - WGSL owners MUST run `python3 scripts/validate_wgsl.py` on the Colab VM and achieve 0 Naga/WebGPU errors.
 - Simulation owner MUST run `npm test` (`node --test tests/*.test.mjs`) on the Colab VM and achieve 100% pass.
