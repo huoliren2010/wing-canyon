@@ -85,3 +85,47 @@ export const PILOT_PARTS = Object.freeze({
   HARNESS_PACK: 6,
   CANOPY_SAIL: 7
 });
+
+
+// ============================================================================
+// FROZEN V2 PHOTOGRAMMETRY 6-LAYER ENVIRONMENT & CHUNKED ASSET CONTRACTS
+// ============================================================================
+
+export const V2_LAYOUT_VERSION = 'wingrenderer-v2';
+
+// @group(1) Photogrammetry 6-Layer World BindGroup Layout slots (used by world.wgsl in v2; @group(0) 0..10 stays frozen)
+export const G1_WORLD_V2_BINDINGS = Object.freeze({
+  envPrefilteredTex: 0, // texture_2d<f32> 6-roughness-level prefiltered HDRI atlas (RGBM16, 512x768 = 6 vertical bands of 512x128)
+  cliffAlbArr: 1,       // texture_2d_array<f32> 2048x2048 rgba8unorm-srgb real Poly Haven scanned cliff diffuse layers
+  cliffNrmArr: 2,       // texture_2d_array<f32> 2048x2048 rgba8unorm real scanned cliff normal.xy + rough.z + ao.w
+  propAlbArr: 3,        // texture_2d_array<f32> 1024x1024 rgba8unorm-srgb real scanned boulders + wood + steel + bark diffuse
+  propNrmArr: 4,        // texture_2d_array<f32> 1024x1024 rgba8unorm real scanned boulders + wood + steel + bark normal.xy + rough.z + ao.w
+  foliageAlbArr: 5,     // texture_2d_array<f32> 1024x1024 rgba8unorm-srgb real scanned pine/fir/shrub/grass diffuse + alpha cutout (.a)
+  foliageNrmArr: 6      // texture_2d_array<f32> 1024x1024 rgba8unorm real scanned pine/fir/shrub/grass normal.xy + ao.z + leafMask.w
+});
+
+export const V2_ASSET_BUDGET = Object.freeze({
+  maxTotalBytes: 95 * 1024 * 1024,     // 95 MB ceiling across assets/ (target 55-82 MB real photogrammetry pack)
+  maxSingleFileBytes: 18 * 1024 * 1024 // <18 MB per individual .bin chunk or texture file for GitHub & Pages CDN
+});
+
+// Prototype vertex a.z kindCode dispatch for v2 6-layer shaders
+export const V2_PROTO_KIND = Object.freeze({
+  CLIFF: 0.0,     // 3D photogrammetry cliff slabs/overhangs -> fsCliff (a.w = cliffAlbArr layer)
+  BOULDER: 1.0,   // 3D photogrammetry boulders/talus/rocks -> fsRock (a.w = propAlbArr layer)
+  WOOD: 2.0,      // Weathered timber platform/boathouse/posts -> fsMisc (a.w = propAlbArr wood layer)
+  STEEL: 2.5,     // Rusty/galvanized steel beams/guardrails/pylons -> fsMisc (a.w = propAlbArr metal layer)
+  PAINTED: 3.0,   // Nordic red boathouse siding / yellow chevron warning signs / orange marker spheres -> fsMisc (a.w = subtype)
+  GRASS: 6.0,     // 3D wind-bent alpine grass tufts -> vsGrassInst + fsLeaf (a.x = heightFrac 0..1, a.y = bladeRand, a.w = signedHalfWidthM)
+  WINDSOCK: 9.3,  // Animated backlit windsock / banner fabric -> vsPropInst wave + fsMisc translucency (a.x = 0..1 along sock)
+  FOLIAGE: 10.0,  // Real scanned 3D pine/fir/shrub alpha cards -> fsTreeZ cutout prepass + fsTree (a.w = foliageAlbArr layer)
+  BARK: 20.0      // Real scanned 3D tree trunks & limbs -> fsTree opaque bark path (a.w = propAlbArr bark layer)
+});
+
+// Byte & float32 strides for v2 binary buffers
+export const V2_STRIDES = Object.freeze({
+  TERRAIN_VERT_FLOATS: 14, // 56 B: p(3), n(3), matUV(4), lightVis(4)
+  PROTO_VERT_FLOATS: 10,   // 40 B: p(3), n(3), a(u, v, kindCode, layerOrHalfWidth)(4)
+  INST_FLOATS: 12,         // 48 B: iPosScale(worldX,worldY,worldZ,scale)(4), iRotSeed(yawRad,pitchRad,rollRad,seed01)(4), iLight(irradR,irradG,irradB,farSunVis)(4)
+  WIRE_VERT_FLOATS: 10     // 40 B: p(3), tangent(3), a(uAlong, sagFrac, kind, signedRadiusM)(4)
+});

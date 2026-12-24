@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SELF_BRANCH = "feat/headless-gpu-qa"
-MAX_ASSET_BYTES = 35 * 1024 * 1024
+MAX_ASSET_BYTES = 95 * 1024 * 1024
 FRAME_BYTES = 2048
 REQUIRED_ENTRY_POINTS = {
     "vsWorld": "vertex", "fsTerrain": "fragment", "fsSea": "fragment", "csSkin": "compute", "csNorm": "compute",
@@ -273,10 +273,14 @@ def smoke_pipelines(wgpu, device, rep, label, f, src, module):
             cands = ([hint] if hint in vertex else []) + [n for n in vertex if n != hint]
             if not cands:
                 continue
-            nout = 1
-            if e["ret"] and not e["ret"].startswith("@"):
-                nout = max([int(idx) + 1 for _a, idx, _n, _t in struct_fields(src, e["ret"]) if idx != ""] or [1])
-            targets = [{"format": "rgba16float"} for _ in range(nout)]
+            if not e["ret"]:
+                targets = []
+                nout = 0
+            else:
+                nout = 1
+                if not e["ret"].startswith("@"):
+                    nout = max([int(idx) + 1 for _a, idx, _n, _t in struct_fields(src, e["ret"]) if idx != ""] or [1])
+                targets = [{"format": "rgba16float"} for _ in range(nout)]
             first_err, ok_pair = None, None
             for vname in cands:
                 try:
@@ -286,7 +290,8 @@ def smoke_pipelines(wgpu, device, rep, label, f, src, module):
                 _, err = scoped(device, lambda: device.create_render_pipeline(
                     layout=layout, vertex={"module": module, "entry_point": vname, **({"buffers": vbufs} if vbufs else {})},
                     fragment={"module": module, "entry_point": e["name"], "targets": targets},
-                    primitive={"topology": "triangle-list"}))
+                    primitive={"topology": "triangle-list"},
+                    **({"depth_stencil": {"format": "depth32float", "depth_write_enabled": True, "depth_compare": "greater"}} if nout == 0 else {})))
                 if err is None:
                     ok_pair = vname; break
                 first_err = first_err or f"{vname}: {err}"
@@ -386,7 +391,7 @@ def stage_assets(rep, sources, args):
             continue
         seen_any = True
         total = sum(s.size(f) for f in files)
-        (rep.err if total >= MAX_ASSET_BYTES else rep.ok)(f"{s.label}: assets total {total / 1048576:.2f} MB (budget < 35 MB)")
+        (rep.err if total >= MAX_ASSET_BYTES else rep.ok)(f"{s.label}: assets total {total / 1048576:.2f} MB (budget < 95 MB)")
         bins = {f: s for f in files if f.endswith(".bin")}
         for f in bins:
             if s.size(f) % 4:

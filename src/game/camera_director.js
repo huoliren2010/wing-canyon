@@ -83,7 +83,7 @@ function ensureRockClearance(pos, track, minClear = 2.0) {
   for (let i = 0; i < 4; i++) {
     const sdf = track.rockSignedDistance(out[0], out[1], out[2]);
     if (!Number.isFinite(sdf.dist) || sdf.dist >= minClear) break;
-    const push = minClear - sdf.dist + 0.35;
+    const push = (minClear - sdf.dist) * 1.05;
     const n = vNorm([sdf.nx, sdf.ny, sdf.nz], [0, 0, 1]);
     out[0] += n[0] * push;
     out[1] += n[1] * push;
@@ -295,34 +295,32 @@ export class CinemaDirector {
     const sunH = vNorm([sunDir[0], sunDir[1], 0], [-0.8, -0.6, 0]);
     const fwdH = vNorm([sp.tx, sp.ty, 0], [0, 1, 0]);
 
-    // Low, wide lip-side vantage placed down-canyon and opposite the 8° low sun
-    // so the Kjerag granite cliff lip and diving wingsuit silhouette into golden light.
-    const lipOut = vNorm(vAdd(vScale(sunH, -0.78), fwdH, 0.56), [0.8, 0.6, 0]);
-    const openDist = 13.5;
+    // Action-cam cliff-brow vantage placed opposite the low sun (and slightly right-offset + above)
+    // so the athlete, launch platform, and diving wingsuit silhouette cleanly into the down-canyon golden sun.
+    const rightH = [sp.rx ?? 1, sp.ry ?? 0, 0];
+    const lipOut = vNorm(vAdd(vScale(sunH, -0.88), rightH, 0.42), [-0.35, -0.93, 0]);
+    const openDist = 4.4;
     let openPos = [
       pilotPos[0] + lipOut[0] * openDist,
       pilotPos[1] + lipOut[1] * openDist,
-      pilotPos[2] - 2.1,
+      pilotPos[2] + 1.35,
     ];
-    openPos = ensureRockClearance(openPos, track, 2.4);
+    openPos = ensureRockClearance(openPos, track, 2.2);
 
-    // Cylindrical arc interpolation around the leaping pilot so the camera sweeps
-    // around the wingsuit instead of passing straight through the torso.
+    // Branch-cut-free smooth dolly interpolation around the leaping pilot (with minimum torso clearance guard)
     const oRel = vSub(openPos, pilotPos);
     const bRel = vSub(baseCam.pos, pilotPos);
-    const r0 = max(2.2, hypot(oRel[0], oRel[1]));
-    const r1 = max(2.2, hypot(bRel[0], bRel[1]));
-    const th0 = atan2(oRel[1], oRel[0]);
-    const th1 = atan2(bRel[1], bRel[0]);
-    const th = th0 + wrapAngle(th1 - th0) * w;
-    const r = mix(r0, r1, w);
-    const dz = mix(oRel[2], bRel[2], w);
-
-    let pos = [pilotPos[0] + cos(th) * r, pilotPos[1] + sin(th) * r, pilotPos[2] + dz];
+    let rel = vLerp(oRel, bRel, w);
+    const minRad = mix(2.6, min(2.6, vLen(bRel)), w);
+    const relLen = vLen(rel);
+    if (relLen < minRad && relLen > 1e-5) {
+      rel = vScale(rel, minRad / relLen);
+    }
+    let pos = vAdd(pilotPos, rel);
     // Blend safety clearance smoothly down as we converge onto baseCam
-    if (w < 0.99) {
+    {
       const safe = ensureRockClearance(pos, track, 2.0);
-      pos = vLerp(safe, pos, w * w);
+      pos = vLerp(safe, pos, w * w * w);
     }
 
     // Look slightly toward pilot + sun rim at launch, gliding smoothly onto baseCamera target

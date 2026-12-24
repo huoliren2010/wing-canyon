@@ -18,7 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STRICT = process.env.AUDIT_STRICT === '1';
-const MAX_ASSET_BYTES = 35 * 1024 * 1024;
+const MAX_ASSET_BYTES = 95 * 1024 * 1024;
 const SELF_BRANCH = 'feat/headless-gpu-qa';
 
 // ------------------------------------------------------------------ frozen golden (independent restatement of the spec)
@@ -55,6 +55,10 @@ const OWNERSHIP = Object.freeze({
   'feat/proximity-ghost': [/^src\/game\/proximity_ghost\.js$/, /^tests\/proximity_ghost\.test\.mjs$/],
   'feat/camera-director-input': [/^src\/game\/camera_director\.js$/, /^src\/ui\/controls_input\.js$/, /^tests\/camera_director\.test\.mjs$/],
   'feat/pages-bundle-guard': [/^src\/loader\/asset_loader\.js$/, /^scripts\/verify_pages_ready\.mjs$/, /^tests\/asset_loader\.test\.mjs$/],
+  'feat/v2-photogrammetry-baker': [/^pipeline\/bake_v2_photoreal\.py$/, /^assets\//],
+  'feat/v2-six-layer-renderer': [/^src\/shaders\/(common|world|pilot)\.wgsl$/, /^src\/gpu\/renderer\.js$/, /^src\/cull\/see\.js$/],
+  'feat/v2-optics-loader-main': [/^src\/shaders\/(fx|post)\.wgsl$/, /^src\/gpu\/post_pipeline\.js$/, /^src\/sim\/fx_emitter\.js$/,
+    /^src\/loader\/asset_loader\.js$/, /^src\/audio\/sound\.js$/, /^src\/main\.js$/, /^index\.html$/],
   [SELF_BRANCH]: [/^tests\/contract_audit\.mjs$/, /^scripts\/headless_render_qa\.py$/],
 });
 
@@ -492,7 +496,7 @@ rule('assets: < 35 MB total, valid manifest.json, bin alignment, manifest sizes 
   (v, r) => {
     const assets = filesIn(v, /^assets\//);
     const total = assets.reduce((s, f) => s + v.files.get(f), 0);
-    if (total >= MAX_ASSET_BYTES) r.err(`assets/ total ${(total / 1048576).toFixed(2)} MB >= 35 MB budget`);
+    if (total >= MAX_ASSET_BYTES) r.err(`assets/ total ${(total / 1048576).toFixed(2)} MB >= 95 MB budget`);
     for (const f of assets.filter((x) => x.endsWith('.bin'))) if (v.files.get(f) % 4) r.err(`${f}: size ${v.files.get(f)} not a multiple of 4`);
     if (has(v, 'assets/manifest.json')) {
       let man;

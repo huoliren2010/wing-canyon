@@ -12,28 +12,36 @@ export const RUN_CONFIGS = {
   fjord: {
     id: 'fjord',
     title: 'Low-Sun Fjord',
-    subtitle: 'Lysefjord West Wall · Sunset 07.8°',
-    sunAzDeg: 236.0,
-    sunElDeg: 8.2,
-    sunE: [14.6, 9.7, 5.5],
-    cloudDeck: { zBase: 1950, zTop: 2150, density: 0.08 },
+    subtitle: 'Lysefjord West Wall · Sunset 08.4°',
+    sunAzDeg: 22.0,
+    sunElDeg: 8.4,
+    sunE: [15.4, 10.1, 5.6],
+    cloudDeck: { zBase: 1950, zTop: 2150, density: 0.06 },
     gustStrength: 1.0,
     worldBin: 'assets/world_fjord.bin',
     worldJson: 'assets/world_fjord.json',
-    probesJson: 'assets/probes_fjord.json'
+    probesJson: 'assets/probes_fjord.json',
+    prototypesJson: 'assets/v2/prototypes.json',
+    instancesJson: 'assets/v2/fjord_instances.json',
+    instancesBin: 'assets/v2/fjord_instances.bin',
+    envTex: 'assets/v2/tex/env_fjord.png'
   },
   storm: {
     id: 'storm',
     title: 'Cloud-Break Gorge',
     subtitle: 'Trollveggen Gap · Clearing Squall',
-    sunAzDeg: 214.0,
-    sunElDeg: 13.8,
-    sunE: [12.4, 10.8, 8.9],
-    cloudDeck: { zBase: 610, zTop: 705, density: 0.88 },
+    sunAzDeg: 342.0,
+    sunElDeg: 13.5,
+    sunE: [12.8, 11.1, 9.2],
+    cloudDeck: { zBase: 610, zTop: 705, density: 0.72 },
     gustStrength: 1.45,
     worldBin: 'assets/world_storm.bin',
     worldJson: 'assets/world_storm.json',
-    probesJson: 'assets/probes_storm.json'
+    probesJson: 'assets/probes_storm.json',
+    prototypesJson: 'assets/v2/prototypes.json',
+    instancesJson: 'assets/v2/storm_instances.json',
+    instancesBin: 'assets/v2/storm_instances.bin',
+    envTex: 'assets/v2/tex/env_storm.png'
   }
 };
 
@@ -119,7 +127,7 @@ export function createTrack(runId = 'fjord') {
   ];
 
   function spineAt(s) {
-    const cs = clamp(s, -80, 4600);
+    const cs = clamp(s, -220, 4600);
     const x = spineX(cs);
     const dx = spineDxDs(cs);
     const invL = 1 / hypot(dx, 1);
@@ -135,11 +143,11 @@ export function createTrack(runId = 'fjord') {
 
   // Project world (x, y) onto track (s, u) where s ~ y refined by 2 Newton/tangent steps
   function projectSU(x, y) {
-    let s = clamp(y, -60, 4550);
+    let s = clamp(y, -200, 4550);
     for (let i = 0; i < 2; i++) {
       const sx = spineX(s), dx = spineDxDs(s);
       const ds = ((x - sx) * dx + (y - s)) / (dx * dx + 1);
-      s = clamp(s + ds, -60, 4550);
+      s = clamp(s + ds, -200, 4550);
     }
     const sp = spineAt(s);
     const u = (x - sp.x) * sp.rx + (y - sp.y) * sp.ry;
@@ -148,11 +156,9 @@ export function createTrack(runId = 'fjord') {
 
   function rawTerrainZ(x, y) {
     const { s, u, sp } = projectSU(x, y);
-    // Launch cliff edge at s < 22m
-    if (s < 22 && abs(u) < 28) {
-      const plat = 1463.2 - max(0, s) * 0.12;
-      if (s < 18) return { z: plat, s, u, wallFactor: 0, matId: 0, wetness: 0 };
-    }
+    // Natural Kjerag-style granite summit cliff brow behind launch (C1-continuous, no boxy step!)
+    const browMask = smoothstep(19.0, -14.0, s + (fb2(u * 0.08, 3.7) - 0.5) * 6.5)
+                   * smoothstep(48.0, 14.0, abs(u) + (vn2(u * 0.12, s * 0.10) - 0.5) * 8.0);
     const au = abs(u);
     const hw = sp.halfWidth;
     const wallH = u < 0 ? sp.wallHLeft : sp.wallHRight;
@@ -164,6 +170,10 @@ export function createTrack(runId = 'fjord') {
     const strata = (fb2(s * 0.014, u * 0.022) - 0.48) * (12 + 34 * smoothstep(0.2, 1.1, wallT));
     const gullies = (vn2(s * 0.055 + 3.1, u * 0.04) - 0.5) * 9.5 * smoothstep(0.15, 0.9, wallT);
     let z = sp.zFloor + talus + steep + strata + gullies;
+    if (browMask > 0.0001) {
+      const plat = 1462.6 - max(-25, s) * 0.10 + (fb2(s * 0.06, u * 0.06) - 0.5) * 2.2;
+      z = mix(z, max(z, plat), browMask);
+    }
 
     // Sea stacks rising out of fjord water
     if (sp.zFloor <= 0.5) {
