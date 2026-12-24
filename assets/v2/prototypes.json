@@ -1,12 +1,12 @@
 {
   "layoutVersion": "wingrenderer-v2",
   "vertexStrideBytes": 40,
-  "totalBytes": 5072504,
+  "totalBytes": 5102840,
   "chunks": [
     {
       "file": "assets/v2/prototypes_0.bin",
       "offset": 0,
-      "bytes": 5072504
+      "bytes": 5102840
     }
   ],
   "meshes": {
@@ -851,29 +851,29 @@
       "kind": 2.0,
       "texLayer": 3,
       "vertexOffsetBytes": 4900824,
-      "vertexCount": 2164,
-      "indexOffsetBytes": 4987384,
-      "indexCount": 3864,
+      "vertexCount": 2728,
+      "indexOffsetBytes": 5009944,
+      "indexCount": 4836,
       "bboxMin": [
-        -3.3705,
-        -6.1,
-        -5.9458
+        -3.4742,
+        -8.0,
+        -6.556
       ],
       "bboxMax": [
-        3.3545,
-        5.1903,
-        1.154
+        3.4674,
+        7.6,
+        1.196
       ],
-      "boundRadius": 7.4683,
+      "boundRadius": 9.376,
       "lods": [
         {
-          "indexOffsetBytes": 4987384,
-          "indexCount": 3864,
+          "indexOffsetBytes": 5009944,
+          "indexCount": 4836,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5002840,
-          "indexCount": 3864,
+          "indexOffsetBytes": 5029288,
+          "indexCount": 4836,
           "maxDist": 1400.0
         }
       ]
@@ -881,9 +881,9 @@
     "windsock_pole": {
       "kind": 2.5,
       "texLayer": 4,
-      "vertexOffsetBytes": 5018296,
+      "vertexOffsetBytes": 5048632,
       "vertexCount": 74,
-      "indexOffsetBytes": 5021256,
+      "indexOffsetBytes": 5051592,
       "indexCount": 144,
       "bboxMin": [
         -0.21,
@@ -898,12 +898,12 @@
       "boundRadius": 2.5091,
       "lods": [
         {
-          "indexOffsetBytes": 5021256,
+          "indexOffsetBytes": 5051592,
           "indexCount": 144,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5021832,
+          "indexOffsetBytes": 5052168,
           "indexCount": 144,
           "maxDist": 1400.0
         }
@@ -912,9 +912,9 @@
     "windsock_cone": {
       "kind": 9.3,
       "texLayer": 0,
-      "vertexOffsetBytes": 5022408,
+      "vertexOffsetBytes": 5052744,
       "vertexCount": 221,
-      "indexOffsetBytes": 5031248,
+      "indexOffsetBytes": 5061584,
       "indexCount": 1152,
       "bboxMin": [
         -0.28,
@@ -929,12 +929,12 @@
       "boundRadius": 0.9924,
       "lods": [
         {
-          "indexOffsetBytes": 5031248,
+          "indexOffsetBytes": 5061584,
           "indexCount": 1152,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5035856,
+          "indexOffsetBytes": 5066192,
           "indexCount": 1152,
           "maxDist": 1400.0
         }
@@ -943,9 +943,9 @@
     "road_guardrail": {
       "kind": 2.5,
       "texLayer": 4,
-      "vertexOffsetBytes": 5040464,
+      "vertexOffsetBytes": 5070800,
       "vertexCount": 96,
-      "indexOffsetBytes": 5044304,
+      "indexOffsetBytes": 5074640,
       "indexCount": 144,
       "bboxMin": [
         -2.05,
@@ -960,12 +960,12 @@
       "boundRadius": 2.0962,
       "lods": [
         {
-          "indexOffsetBytes": 5044304,
+          "indexOffsetBytes": 5074640,
           "indexCount": 144,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5044880,
+          "indexOffsetBytes": 5075216,
           "indexCount": 144,
           "maxDist": 1400.0
         }
@@ -974,9 +974,9 @@
     "chevron_sign": {
       "kind": 3.0,
       "texLayer": 1,
-      "vertexOffsetBytes": 5045456,
+      "vertexOffsetBytes": 5075792,
       "vertexCount": 42,
-      "indexOffsetBytes": 5047136,
+      "indexOffsetBytes": 5077472,
       "indexCount": 84,
       "bboxMin": [
         -0.36,
@@ -991,12 +991,12 @@
       "boundRadius": 1.0598,
       "lods": [
         {
-          "indexOffsetBytes": 5047136,
+          "indexOffsetBytes": 5077472,
           "indexCount": 84,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5047472,
+          "indexOffsetBytes": 5077808,
           "indexCount": 84,
           "maxDist": 1400.0
         }
@@ -1005,9 +1005,9 @@
     "nordic_boathouse": {
       "kind": 3.0,
       "texLayer": 2,
-      "vertexOffsetBytes": 5047808,
+      "vertexOffsetBytes": 5078144,
       "vertexCount": 164,
-      "indexOffsetBytes": 5054368,
+      "indexOffsetBytes": 5084704,
       "indexCount": 372,
       "bboxMin": [
         -3.7,
@@ -1022,12 +1022,12 @@
       "boundRadius": 11.0582,
       "lods": [
         {
-          "indexOffsetBytes": 5054368,
+          "indexOffsetBytes": 5084704,
           "indexCount": 372,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5055856,
+          "indexOffsetBytes": 5086192,
           "indexCount": 372,
           "maxDist": 1400.0
         }
@@ -1036,9 +1036,9 @@
     "cable_marker": {
       "kind": 3.0,
       "texLayer": 3,
-      "vertexOffsetBytes": 5057344,
+      "vertexOffsetBytes": 5087680,
       "vertexCount": 187,
-      "indexOffsetBytes": 5064824,
+      "indexOffsetBytes": 5095160,
       "indexCount": 960,
       "bboxMin": [
         -0.48,
@@ -1053,12 +1053,12 @@
       "boundRadius": 0.8314,
       "lods": [
         {
-          "indexOffsetBytes": 5064824,
+          "indexOffsetBytes": 5095160,
           "indexCount": 960,
           "maxDist": 450.0
         },
         {
-          "indexOffsetBytes": 5068664,
+          "indexOffsetBytes": 5099000,
           "indexCount": 960,
           "maxDist": 1400.0
         }

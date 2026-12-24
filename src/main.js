@@ -411,8 +411,11 @@ async function boot() {
     onDirector: () => toggleDirector(),
   });
 
+  const skipOpenCam = params.get('noopen') === '1';
+  if (skipOpenCam) cinema.openEndS = -999;
+
   function fastForwardToS(sGoal) {
-    if (!Number.isFinite(sGoal) || sGoal <= (track.startS ?? 16)) return;
+    if (!Number.isFinite(sGoal)) return;
     const maxTicks = 30000;
     const stepDt = 1 / 240;
     let ticks = 0;
@@ -423,8 +426,11 @@ async function boot() {
     fx.reset();
     for (let i = 0; i < 16; i++) fx.step(0.025, view, track);
     cinema.reset();
-    const baseCam = tightenChaseCamera(view.camera, view);
+    let baseCam = tightenChaseCamera(view.camera, view);
     lastCam = cinema.enhanceCamera(baseCam, view, track, 0);
+    for (let i = 0; i < 6; i++) lastCam = cinema.enhanceCamera(baseCam, view, track, 1 / 60);
+    lastCam = { ...lastCam, prevPos: lastCam.pos.slice() };
+    renderer.prev = null;
   }
 
   function setupRun(id, camMode = initialCamMode, sJump = NaN) {

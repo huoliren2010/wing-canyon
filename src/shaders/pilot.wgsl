@@ -363,11 +363,11 @@ fn fsPilot(i: POut) -> FO {
   // High-visibility expedition Squirrel / Red-Bull wingsuit palettes:
   // Player: matte charcoal-slate ripstop + expedition saffron-orange leading cells + crimson accent
   // Rival Soren: obsidian-graphite ripstop + Arctic crimson leading edge + titanium piping
-  let cSlate = select(vec3f(0.036, 0.040, 0.047), vec3f(0.026, 0.028, 0.033), rival);
-  let cGraphite = select(vec3f(0.056, 0.061, 0.070), vec3f(0.042, 0.045, 0.052), rival);
-  let cSaffron = select(vec3f(0.640, 0.185, 0.022), vec3f(0.490, 0.048, 0.028), rival);
-  let cCrimson = select(vec3f(0.420, 0.036, 0.024), vec3f(0.180, 0.340, 0.440), rival);
-  let cPiping = select(vec3f(0.76, 0.72, 0.64), vec3f(0.64, 0.68, 0.74), rival);
+  let cSlate = select(vec3f(0.048, 0.053, 0.062), vec3f(0.032, 0.036, 0.043), rival);
+  let cGraphite = select(vec3f(0.072, 0.079, 0.091), vec3f(0.050, 0.055, 0.064), rival);
+  let cSaffron = select(vec3f(0.540, 0.125, 0.022), vec3f(0.460, 0.046, 0.026), rival);
+  let cCrimson = select(vec3f(0.360, 0.036, 0.022), vec3f(0.160, 0.310, 0.410), rival);
+  let cPiping = select(vec3f(0.19, 0.20, 0.22), vec3f(0.22, 0.24, 0.27), rival);
 
   var m: PMat;
   m.alb = cSlate;
@@ -391,7 +391,7 @@ fn fsPilot(i: POut) -> FO {
     let cell = wcCells(ax, pitch, q.y, px);
     let sgn = select(-1.0, 1.0, q.x >= 0.0);
     let ripS = wcSampleSuit(gUV * 8.5, gUVx * 8.5, gUVy * 8.5, 0);
-    let ribN = normalize(Ng + Tg * (cell.x * 0.32 * infl * sgn) + (Tg * ripS.nrm.x + Bg * ripS.nrm.y) * 0.38);
+    let ribN = normalize(Ng + Tg * (cell.x * 0.12 * infl * sgn) + (Tg * ripS.nrm.x + Bg * ripS.nrm.y) * 0.36);
 
     // Aerodynamic leading-edge lip + color blocking (saffron leading cells, crimson tip accent, slate trailing)
     let leLine = select(q.y - (0.28 - 0.16 * ax), q.y + 0.24, part == 2u);
@@ -411,21 +411,22 @@ fn fsPilot(i: POut) -> FO {
     base = mix(base, vec3f(0.022, 0.024, 0.028) * (0.8 + 0.4 * wcLuma(carbS.alb.rgb)), isInletLip * 0.85);
     base = mix(base, cPiping, pipeMask * 0.85);
 
-    // Layer 4 crisp Squirrel/Red-Bull wing graphic print on dorsal arm wing
+    // Layer 4 understated 13cm pro wingtip insignia (replaces oversized white dorsal wing patch)
     if (part == 1u && topSide && !rival) {
-      let eUV = vec2f((ax - 0.18) / 0.48, (0.44 - q.y) / 0.48);
-      if (all(eUV > vec2f(0.02)) && all(eUV < vec2f(0.98))) {
-        let em = wcSampleSuit(eUV, dR_dx.xy * vec2f(sgn / 0.48, -1.0 / 0.48) * F.camUp.w,
-                              dR_dy.xy * vec2f(sgn / 0.48, -1.0 / 0.48) * F.camUp.w, 4);
+      let eUV = vec2f((ax - 0.50) / 0.14, (0.34 - q.y) / 0.14);
+      if (all(eUV > vec2f(0.04)) && all(eUV < vec2f(0.96))) {
+        let em = wcSampleSuit(eUV, dR_dx.xy * vec2f(sgn / 0.14, -1.0 / 0.14) * F.camUp.w,
+                              dR_dy.xy * vec2f(sgn / 0.14, -1.0 / 0.14) * F.camUp.w, 4);
         let wear = smoothstep(0.22, 0.46, wcFb2(q.xy * 110.0) + 0.18);
-        let ink = em.alb.a * mix(0.60, 1.0, wear);
-        base = mix(base, em.alb.rgb * (0.85 + 0.25 * weaveMod), ink * 0.90);
-        inkMask = ink;
+        let ink = em.alb.a * mix(0.55, 0.90, wear);
+        base = mix(base, em.alb.rgb * vec3f(0.76, 0.74, 0.70) * (0.85 + 0.20 * weaveMod), ink * 0.58);
+        inkMask = ink * 0.58;
       }
     }
 
-    base *= (1.0 - 0.34 * cell.w * infl);
-    m.alb = mix(base, vec3f(0.50, 0.47, 0.42), cell.y * 0.70);
+    base *= (1.0 - 0.15 * cell.w * infl);
+    let ribThread = mix(base * 0.74, vec3f(0.095, 0.100, 0.112), 0.42);
+    m.alb = mix(base, ribThread, cell.y * 0.55);
     m.rough = mix(mix(0.58, 0.46, isLeading), 0.28, isInletLip * 0.75);
     m.rough = mix(m.rough, ripS.rough, 0.35);
     m.f0 = mix(vec3f(0.032), vec3f(0.048), isInletLip);
@@ -467,8 +468,8 @@ fn fsPilot(i: POut) -> FO {
     base = mix(base, cGraphite * 0.78, kneePanel * 0.85);
     base *= texMod * (0.93 + 0.14 * wcFb2(q.xy * 9.0 + vec2f(q.z * 7.0)));
 
-    // Layer 4 chest/back Squirrel/Red-Bull graphic emblem
-    if (q.y > 0.06 && q.y < 0.52 && ax < 0.16) {
+    // Layer 4 ventral chest graphic emblem (keeps dorsal back around BASE rig clean)
+    if (q.z < -0.02 && q.y > 0.16 && q.y < 0.46 && ax < 0.12) {
       let eUV = vec2f(0.5 - q.x / 0.30, (0.50 - q.y) / 0.42);
       let em = wcSampleSuit(eUV, vec2f(-dR_dx.x / 0.30, -dR_dx.y / 0.42) * F.camUp.w,
                             vec2f(-dR_dy.x / 0.30, -dR_dy.y / 0.42) * F.camUp.w, 4);
@@ -482,7 +483,7 @@ fn fsPilot(i: POut) -> FO {
     base = mix(base, vec3f(0.015, 0.016, 0.018), zipTrack * 0.90);
     base = mix(base, vec3f(0.20, 0.21, 0.23), teeth * 0.75);
     base *= 1.0 - 0.65 * zipSplit;
-    m.alb = mix(base, vec3f(0.46, 0.44, 0.40), stLine * 0.60);
+    m.alb = mix(base, vec3f(0.13, 0.135, 0.148), stLine * 0.55);
     m.rough = mix(mix(0.72, 0.38, trim), 0.32, zipTrack);
     m.f0 = mix(vec3f(0.032), vec3f(0.32), teeth);
     m.sheen = mix(vec3f(0.009, 0.010, 0.011), vec3f(0.085, 0.028, 0.010), shoulderGusset) * (1.0 - 0.7 * max(inkMask, zipTrack));
@@ -597,25 +598,31 @@ fn fsPilot(i: POut) -> FO {
       m.hgt = 0.0009 * palmMask + 0.0012 * knuck + 0.0008 * strap + 0.00025 * cuffRib * cuff;
       m.N = normalize(Ng + (Tg * leathS.nrm.x + Bg * leathS.nrm.y) * 0.45);
     } else {
-      // Mountain approach boot: dark suede + leather saddle + climbing rubber toe rand + eyelets + Vibram lugs
+      // Streamlined plantar-flexed wingsuit flight shoe: ballistic charcoal suede + rubber rand + crimson heel tab
       let su = wcFb2(vec2f(q.x * 75.0 + q.y * 55.0, q.z * 70.0));
-      let footX = ax - 0.27;
-      let bootY = q.y + 0.96;
-      let isRand = smoothstep(0.028, 0.012, q.z + 0.035 + 0.015 * smoothstep(-0.04, -0.10, bootY));
-      let isSaddle = smoothstep(-0.01, 0.01, bootY + 0.04) * smoothstep(0.05, 0.02, bootY) * smoothstep(0.015, 0.026, abs(footX));
-      let eyeletD = length(vec2f(abs(footX) - 0.024, (fract((bootY + 0.06) / 0.016) - 0.5) * 0.016));
-      let isEyelet = step(-0.06, bootY) * step(bootY, 0.03) * step(0.0, q.z) * (1.0 - smoothstep(0.0018, 0.0028 + px, eyeletD));
-      let isSole = smoothstep(-0.20, -0.58, i.misc.z) * isRand;
+      let footX = ax - 0.274;
+      let relY = q.y + 0.92;
+      let relZ = q.z;
+      let alongFoot = -0.88 * relY - 0.47 * relZ;   // 0 at ankle -> 0.23m at tapered toe
+      let plantD = -0.47 * relY + 0.88 * relZ;      // +dorsal instep, -plantar sole
+      let isRand = smoothstep(-0.004, -0.022, plantD) + smoothstep(0.175, 0.205, alongFoot) * 0.75;
+      let isSaddle = smoothstep(0.03, 0.06, alongFoot) * smoothstep(0.16, 0.12, alongFoot) * smoothstep(0.012, 0.025, abs(footX));
+      let heelTab = smoothstep(-0.01, 0.02, alongFoot) * smoothstep(0.055, 0.03, alongFoot) * step(abs(footX), 0.012) * step(0.015, plantD);
+      let eyeletD = length(vec2f(abs(footX) - 0.016, (fract(alongFoot / 0.020) - 0.5) * 0.020));
+      let isEyelet = step(0.05, alongFoot) * step(alongFoot, 0.14) * step(plantD, -0.014) * (1.0 - smoothstep(0.0014, 0.0024 + px, eyeletD));
+      let isSole = smoothstep(-0.012, -0.028, plantD);
+      let bootY = -alongFoot;
 
       // Deep Vibram diamond lug sole tread on bottom faces
       let lugUV = vec2f(footX + bootY, footX - bootY) / 0.015;
       let lugD = abs(fract(lugUV) - vec2f(0.5));
       let lugGroove = smoothstep(0.32, 0.40, max(lugD.x, lugD.y)) * isSole;
 
-      var base = vec3f(0.032, 0.030, 0.032) * (0.72 + 0.46 * wcLuma(leathS.alb.rgb)) * (0.85 + 0.30 * su);
-      base = mix(base, vec3f(0.115, 0.095, 0.075) * (0.78 + 0.42 * su), isSaddle * 0.85);
-      base = mix(base, vec3f(0.022, 0.022, 0.024) * (1.0 - 0.55 * lugGroove), isRand * 0.92);
-      base = mix(base, vec3f(0.32, 0.31, 0.29), isEyelet * 0.85);
+      var base = vec3f(0.052, 0.055, 0.062) * (0.76 + 0.44 * wcLuma(leathS.alb.rgb)) * (0.86 + 0.28 * su);
+      base = mix(base, vec3f(0.095, 0.098, 0.106) * (0.80 + 0.38 * su), isSaddle * 0.75);
+      base = mix(base, vec3f(0.025, 0.026, 0.029) * (1.0 - 0.50 * lugGroove), wcSat(isRand) * 0.90);
+      base = mix(base, cSaffron * 0.90, heelTab * 0.88);
+      base = mix(base, vec3f(0.28, 0.29, 0.30), isEyelet * 0.80);
 
       m.alb = base;
       m.rough = mix(mix(0.84, 0.56, isSaddle), 0.52, isRand);
@@ -708,8 +715,8 @@ fn fsPilot(i: POut) -> FO {
   let isCloth = part <= 2u || part == 7u;
   if (isCloth) {
     let restN = normalize(cross(dR_dx, dR_dy) + vec3f(0.0, 0.0, 1e-12));
-    // Modulate squeeze amplitude: body creases tighter (0.042m), pressurized wings broader (0.068m)
-    let rawW = select(max(i.wrinkle.w, 0.22), i.wrinkle.w * mix(1.0, 0.55, infl), part == 1u || part == 2u);
+    // Modulate squeeze amplitude: crisp body folds (0.042m), taut subtle tension waves on pressurized wings
+    let rawW = select(max(i.wrinkle.w, 0.22), i.wrinkle.w * mix(0.65, 0.24, infl), part == 1u || part == 2u);
     let sq_ = wcSqueeze(restN, i.wrinkle.z, rawW);
     if (sq_.w > 0.03) {
       let lam = select(0.042, select(0.068, 0.095, part == 7u), part >= 1u);

@@ -235,12 +235,13 @@ fn wcCanyonEnv(R: vec3f, rough: f32, P: vec3f) -> vec3f {
   let side = select(-1.0, 1.0, lat >= 0.0);
   let hw = wcHalfWidth(s);
   let dWall = max((side * hw * 1.05 - su.y) * side, 2.0) / max(abs(lat), 0.07);
-  let open = 1.0 - 0.55 * smoothstep(3400.0, 4400.0, s);
-  let wallTop = wcFloorZ(s) + 430.0 * open;
-  let elevWall = atan2(wallTop - P.z, dWall + hw * 0.9);
+  let open = (1.0 - 0.72 * smoothstep(2750.0, 3850.0, s)) * (1.0 - smoothstep(3850.0, 4520.0, P.y));
+  let wallTop = wcFloorZ(s) + 410.0 * open;
+  let elevWall = atan2(wallTop - P.z, dWall + hw * 0.95);
   let elevR = atan2(R.z, hl);
-  let soft = 0.02 + rough * 0.3;
-  let m = 1.0 - smoothstep(elevWall - soft, elevWall + soft, elevR);
+  let soft = 0.025 + rough * 0.32;
+  let bayAxialFade = mix(1.0, smoothstep(0.18, 0.48, abs(lat)), smoothstep(2450.0, 3250.0, s));
+  let m = (1.0 - smoothstep(elevWall - soft, elevWall + soft, elevR)) * bayAxialFade;
   if (m <= 0.0) { return skyC; }
   let wn = normalize(vec3f(-h, 0.3));
   let lit = wcSat(dot(wn, F.sunDir.xyz));

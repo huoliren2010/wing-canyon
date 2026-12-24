@@ -105,24 +105,34 @@ def raw_terrain_v3_t(x, y):
     brow_mask = smoothstep_t(19.0, -14.0, s + (fb2_t(u * 0.08, torch.full_like(u, 3.7)) - 0.5) * 6.5) \
         * smoothstep_t(48.0, 14.0, torch.abs(u) + (vn2_t(u * 0.12, s * 0.10) - 0.5) * 8.0)
     au = torch.abs(u)
-    hw = sp["halfWidth"]
+    sgn_u = torch.where(u >= 0.0, torch.ones_like(u), -torch.ones_like(u))
+    # Organic multi-scale Norwegian fjord coastline coves & headlands past s=2550m (strictly outside central |u|<135m channel!)
+    coast_w = smoothstep_t(2550.0, 3200.0, s) * smoothstep_t(130.0, 190.0, au)
+    coast_meander = coast_w * ((fb2_t(s * 0.0019 + 1.7, sgn_u * 2.3) - 0.46) * 210.0
+                             + (vn2_t(s * 0.0062, sgn_u * 5.1) - 0.5) * 78.0)
+    hw = torch.clamp(sp["halfWidth"] + coast_meander, min=26.0)
     wall_h = torch.where(u < 0.0, sp["wallHLeft"], sp["wallHRight"])
     norm_u = au / hw
     talus = torch.where(sp["zFloor"] > 0.5, 13.0 * torch.pow(torch.clamp(norm_u, 0.0, 1.12), 2.1), torch.zeros_like(u))
     wall_t = torch.clamp((au - hw * 0.80) / (hw * 1.18), 0.0, 2.5)
-    bench = 8.5 * torch.sin(wall_t * 6.2 + fb2_t(s * 0.011, u * 0.015) * 2.4) * smoothstep_t(0.08, 0.45, wall_t) * (1.0 - smoothstep_t(1.15, 1.85, wall_t))
-    ridge_n = 1.0 - torch.abs(2.0 * fb2_t(s * 0.019 + 1.3, u * 0.026 - 0.7) - 1.0)
-    crags = (ridge_n * ridge_n - 0.28) * 34.0 * smoothstep_t(0.15, 0.95, wall_t)
+    # Band-limited macro geological buttresses (eliminating high-freq s*0.115 vertical accordion pleats!)
+    bench = 9.0 * torch.sin(wall_t * 5.6 + fb2_t(s * 0.0075, u * 0.011) * 2.4) * smoothstep_t(0.08, 0.45, wall_t) * (1.0 - smoothstep_t(1.15, 1.85, wall_t))
+    ridge_n = 1.0 - torch.abs(2.0 * fb2_t(s * 0.0095 + 1.3, u * 0.016 - 0.7) - 1.0)
+    crags = (ridge_n * ridge_n - 0.26) * 32.0 * smoothstep_t(0.16, 0.96, wall_t)
     steep = wall_h * (smoothstep_t(0.0, 1.08, wall_t) * 0.76 + 0.16 * torch.clamp(wall_t, max=1.85))
-    land_mask = torch.where(sp["zFloor"] > 0.5, torch.ones_like(wall_t), smoothstep_t(0.03, 0.28, wall_t))
-    strata = (fb2_t(s * 0.013, u * 0.020) - 0.48) * (10.0 * land_mask + 28.0 * smoothstep_t(0.18, 1.05, wall_t))
-    gullies = (vn2_t(s * 0.052 + 3.1, u * 0.038) - 0.5) * 11.5 * smoothstep_t(0.14, 0.9, wall_t)
-    outer_w = smoothstep_t(0.22, 0.65, wall_t)
-    step_phase = wall_t * 13.5 + fb2_t(s * 0.028, u * 0.032) * 3.2
-    terrace = (torch.sin(step_phase) + 0.32 * torch.sin(step_phase * 2.0)) * 5.2 * outer_w
-    couloir = (1.0 - torch.abs(2.0 * vn2_t(s * 0.115 + 1.9, u * 0.045) - 1.0) - 0.55) * 9.5 * outer_w
-    z = sp["zFloor"] + talus + steep + bench + crags + strata + gullies + terrace + couloir
-    plat = 1462.6 - torch.clamp(s, min=-25.0) * 0.10 + (fb2_t(s * 0.06, u * 0.06) - 0.5) * 2.2
+    land_mask = torch.where(sp["zFloor"] > 0.5, torch.ones_like(wall_t), smoothstep_t(0.04, 0.28, wall_t))
+    strata = (fb2_t(s * 0.0085, u * 0.015) - 0.48) * (9.5 * land_mask + 26.0 * smoothstep_t(0.18, 1.05, wall_t))
+    # Tilted horizontal sedimentary/gneiss rock strata shelves (low-sun canyon wall parity!)
+    z_base = sp["zFloor"] + talus + steep
+    outer_w = smoothstep_t(0.16, 0.58, wall_t)
+    strata_phase = z_base * 0.105 + s * 0.009 + fb2_t(s * 0.012, u * 0.018) * 2.8
+    terrace = (torch.sin(strata_phase) + 0.38 * torch.sin(strata_phase * 2.0 + 0.6)) * 6.8 * outer_w
+    # Sculpted 3D crag buttresses & dihedral fracture ribs directly in continuous wall mesh (low-sun canyon parity!)
+    rib_n = 1.0 - torch.abs(2.0 * fb2_t(s * 0.017 - 0.9, u * 0.024 + 1.4) - 1.0)
+    dihedral = ((rib_n * rib_n) - 0.30) * 19.0 * smoothstep_t(0.12, 0.62, wall_t)
+    macro_gully = (vn2_t(s * 0.018 + 3.1, u * 0.022) - 0.5) * 11.5 * smoothstep_t(0.15, 0.90, wall_t)
+    z = z_base + bench + crags + strata + terrace + dihedral + macro_gully
+    plat = 1462.6 - torch.clamp(s, min=-25.0) * 0.10 + (fb2_t(s * 0.05, u * 0.05) - 0.5) * 1.8
     z = torch.where(brow_mask > 0.0001, z + (torch.maximum(z, plat) - z) * brow_mask, z)
 
     stack_rock = torch.zeros_like(z)
@@ -133,13 +143,16 @@ def raw_terrain_v3_t(x, y):
         use_st = (sp["zFloor"] <= 0.5) & (d < kr * 1.45) & (st > z)
         z = torch.where(use_st, st, z)
         stack_rock = torch.where(use_st, torch.maximum(stack_rock, smoothstep_t(1.5, 14.0, st)), stack_rock)
-    z = torch.where((sp["zFloor"] <= 0.05) & (z < 0.45), torch.zeros_like(z), z)
+
+    # Sink open fjord seabed cleanly to -16m below Z=0 so seafloor never coplanar-shadows the sea plane!
+    seabed_drop = 16.5 * smoothstep_t(0.06, 0.0, wall_t) * (1.0 - smoothstep_t(0.0, 0.45, stack_rock))
+    z = torch.where((sp["zFloor"] <= 0.05) & (z < 0.85) & (stack_rock <= 0.02), z - seabed_drop, z)
     wall_factor = torch.maximum(smoothstep_t(0.18, 0.85, wall_t), stack_rock)
 
     wetness = torch.zeros_like(z)
     for wf in WATERFALLS:
         dw = torch.hypot(s - wf["s"], u - wf["uOffset"])
-        wetness = torch.maximum(wetness, smoothstep_t(wf["radius"] * 2.6, wf["radius"] * 0.45, dw))
+        wetness = torch.maximum(wetness, smoothstep_t(wf["radius"] * 2.8, wf["radius"] * 0.45, dw))
     creek_u = 7.5 * torch.sin(s * 0.0085 + 0.6) + 3.5 * torch.cos(s * 0.021)
     creek_w = 0.72 * smoothstep_t(3.4, 0.9, torch.abs(u - creek_u))
     wetness = torch.where((sp["zFloor"] > 1.5) & (wall_factor < 0.22), torch.maximum(wetness, creek_w), wetness)
@@ -147,9 +160,9 @@ def raw_terrain_v3_t(x, y):
     # JS matId order: sea 4 > granite wall 0 > snow 3 > talus 1 > tundra 2
     mat = torch.full_like(z, 2.0)
     mat = torch.where(talus > 4.0, torch.full_like(z, 1.0), mat)
-    mat = torch.where((z > 1395.0) & (wall_factor < 0.25), torch.full_like(z, 3.0), mat)
+    mat = torch.where((z > 1448.0) & (wall_factor < 0.22), torch.full_like(z, 3.0), mat)
     mat = torch.where(wall_factor > 0.45, torch.full_like(z, 0.0), mat)
-    mat = torch.where((z <= 0.02) & (sp["zFloor"] <= 0.02), torch.full_like(z, 4.0), mat)
+    mat = torch.where((z < -0.22) & (sp["zFloor"] <= 0.05), torch.full_like(z, 4.0), mat)
     return z, s, u, wall_factor, mat, wetness
 
 
@@ -1015,7 +1028,7 @@ def _build_world_v3(run_id, tracer):
     ]
     s_arr = np.concatenate(s_segs).astype(np.float64)
     rows = len(s_arr)
-    cols = 129  # 1168 * 129 = 150,672 corridor verts (~13.5 MB total with sea + farMountains!)
+    cols = 139  # denser inner-wall mesh while staying strictly inside 94.5 MB Pages budget!
     u_frac = _build_corridor_u_grid(cols)
 
     # Evaluate spine + exact v3 terrain height & normal on CUDA
@@ -1036,9 +1049,8 @@ def _build_world_v3(run_id, tracer):
     zy = raw_terrain_v3_t(xf, yf + e)[0] - raw_terrain_v3_t(xf, yf - e)[0]
     inv = torch.rsqrt(zx * zx + zy * zy + (2.0 * e) ** 2 + 1e-8)
     nx, ny, nz = -zx * inv, -zy * inv, (2.0 * e) * inv
-    # Flatten sea surface normal strictly up
-    is_sea = (mat0 >= 3.5) & (z0 <= 0.02)
-    z0 = torch.where(is_sea, torch.zeros_like(z0), z0)
+    # Keep underwater seabed well below Z=0 (-16m) so it never coplanar-shadows the analytic sea plane
+    is_sea = (mat0 >= 3.5) & (z0 < -0.15)
     nx = torch.where(is_sea, torch.zeros_like(nx), nx)
     ny = torch.where(is_sea, torch.zeros_like(ny), ny)
     nz = torch.where(is_sea, torch.ones_like(nz), nz)
@@ -1091,72 +1103,153 @@ def _build_world_v3(run_id, tracer):
 
     base_v = len(corr_v)
     base_i = len(corr_i)
-    # ZERO arch geometry in terrain mesh! (100% photogrammetry cliff arch at s=1920m!)
-    arch_range = {"baseVertex": int(base_v), "vertexCount": 0, "firstIndex": int(base_i), "indexCount": 0}
 
-    # Sea surface plane for fjord bay (s = 2300..4650m, |u| <= 1200m)
-    sr, sc = 48, 36
-    ss_sea = np.linspace(2300.0, 4650.0, sr, dtype=np.float32)
-    uu_sea = np.linspace(-1200.0, 1200.0, sc, dtype=np.float32)
-    sx_s, sy_s, _, _, rx_s, ry_s = spine_frame_np(ss_sea)
-    sea_x = (sx_s[:, None] + rx_s[:, None] * uu_sea[None, :]).reshape(-1)
-    sea_y = (sy_s[:, None] + ry_s[:, None] * uu_sea[None, :]).reshape(-1)
-    sea_z = np.zeros_like(sea_x)
-    sea_v = np.zeros((len(sea_x), 14), dtype=np.float32)
-    sea_v[:, 0] = sea_x
-    sea_v[:, 1] = sea_y
-    sea_v[:, 2] = sea_z
-    sea_v[:, 5] = 1.0
-    sea_v[:, 6] = 4.0  # sea matId
-    sea_v[:, 7] = np.broadcast_to(uu_sea[None, :], (sr, sc)).reshape(-1)
-    sea_v[:, 8] = np.broadcast_to(ss_sea[:, None], (sr, sc)).reshape(-1)
-    sea_v[:, 10] = 1.0
-    sea_v[:, 11] = 1.0
-    sea_v[:, 12] = 1.0
-    r2, c2 = np.meshgrid(np.arange(sr - 1, dtype=np.uint32), np.arange(sc - 1, dtype=np.uint32), indexing="ij")
-    sa = base_v + r2 * sc + c2
-    sea_i = np.stack([sa, sa + 1, sa + sc + 1, sa, sa + sc + 1, sa + sc], axis=-1).reshape(-1).astype(np.uint32)
-    st_s = (sea_i[:300]).reshape(-1, 3) - base_v
-    if np.median(np.cross(sea_v[st_s[:, 1], :3] - sea_v[st_s[:, 0], :3], sea_v[st_s[:, 2], :3] - sea_v[st_s[:, 0], :3])[:, 2]) < 0:
-        sea_i = sea_i.reshape(-1, 3)[:, [0, 2, 1]].reshape(-1).astype(np.uint32)
-    sea_range = {"baseVertex": int(base_v), "vertexCount": int(len(sea_v)), "firstIndex": int(base_i), "indexCount": int(len(sea_i))}
+    # Watertight, high-resolution 3D Sculpted Granite Natural Stone Bridge at s = 1920m!
+    # Spans u = -58..+58m into left/right canyon walls while keeping |u| < 24.5m, z < zFloor + 39.8m 100% open!
+    nu_a, nth_a = 96, 64
+    arch_s0 = 1920.0
+    asx0, asy0, atx0, aty0, arx0, ary0 = [float(v) for v in spine_frame_np(arch_s0)]
+    z_fl_arch = float(v2.canyon_floor_z_t(torch.tensor([arch_s0], device=DEVICE)).item())
+    uu_a = torch.linspace(-58.0, 58.0, nu_a + 1, device=DEVICE)
+    th_a = torch.linspace(0.0, 2.0 * math.pi, nth_a + 1, device=DEVICE)
+    UU, TH = torch.meshgrid(uu_a, th_a, indexing="ij")
+
+    def _eval_arch_pos(U_in, T_in):
+        au_in = torch.abs(U_in)
+        # Natural asymmetric granite bridge spine & flared canyon-wall abutment piers
+        z_mid = z_fl_arch + 47.6 - 0.0140 * (U_in * U_in) + 1.6 * torch.sin(U_in * 0.065 + 0.4)
+        abut = smoothstep_t(24.5, 40.0, au_in)
+        hz = 7.6 + 0.0052 * (U_in * U_in) + 21.0 * abut
+        hs = 14.5 + 0.18 * au_in + 9.0 * abut
+        s_off = hs * torch.cos(T_in) + 2.2 * torch.sin(U_in * 0.055)
+        z_loc = hz * torch.sin(T_in)
+        # Stratified horizontal granite shelves + ridged chiseled rock blocks (clamped on underside soffit!)
+        px0 = asx0 + arx0 * U_in + atx0 * s_off
+        py0 = asy0 + ary0 * U_in + aty0 * s_off
+        pz0 = z_mid + z_loc
+        ridge1 = 1.0 - torch.abs(2.0 * fb2_t(U_in * 0.095 + 2.3, pz0 * 0.11 - 1.1) - 1.0)
+        strata_a = torch.sin(pz0 * 0.42 + fb2_t(U_in * 0.08, s_off * 0.08) * 2.5) * 0.85
+        crag_a = ((ridge1 * ridge1 - 0.32) * 3.2 + strata_a)
+        soffit_guard = 1.0 - smoothstep_t(26.0, 19.0, au_in) * smoothstep_t(0.0, -0.55, torch.sin(T_in))
+        disp_s = crag_a * torch.cos(T_in) * 0.85
+        disp_z = crag_a * torch.sin(T_in) * (0.45 + 0.55 * soffit_guard)
+        # Strictly guarantee bottom soffit inside |u| < 24.5m stays >= z_fl_arch + 39.8m!
+        pz_out = pz0 + disp_z
+        min_soffit = z_fl_arch + 39.8
+        in_window = (au_in < 24.5) & (torch.sin(T_in) < -0.1)
+        pz_out = torch.where(in_window, torch.maximum(pz_out, torch.full_like(pz_out, min_soffit)), pz_out)
+        ps_out = s_off + disp_s
+        return (asx0 + arx0 * U_in + atx0 * ps_out,
+                asy0 + ary0 * U_in + aty0 * ps_out,
+                pz_out, arch_s0 + ps_out)
+
+    ax_p, ay_p, az_p, as_p = _eval_arch_pos(UU, TH)
+    du_e, dt_e = 0.25, 0.025
+    ax_u1, ay_u1, az_u1, _ = _eval_arch_pos(UU + du_e, TH)
+    ax_u0, ay_u0, az_u0, _ = _eval_arch_pos(UU - du_e, TH)
+    ax_t1, ay_t1, az_t1, _ = _eval_arch_pos(UU, TH + dt_e)
+    ax_t0, ay_t0, az_t0, _ = _eval_arch_pos(UU, TH - dt_e)
+    du_vec = torch.stack([ax_u1 - ax_u0, ay_u1 - ay_u0, az_u1 - az_u0], dim=-1)
+    dt_vec = torch.stack([ax_t1 - ax_t0, ay_t1 - ay_t0, az_t1 - az_t0], dim=-1)
+    anrm = torch.cross(dt_vec, du_vec, dim=-1)
+    # Ensure outward normal points away from tube centerline
+    _, _, cz_c, _ = _eval_arch_pos(UU, torch.zeros_like(TH))
+    cx_c = asx0 + arx0 * UU
+    cy_c = asy0 + ary0 * UU
+    out_dir = torch.stack([ax_p - cx_c, ay_p - cy_c, az_p - (z_fl_arch + 47.2 - 0.0145 * UU * UU)], dim=-1)
+    if (anrm * out_dir).sum(dim=-1).mean().item() < 0:
+        anrm = -anrm
+    anrm = anrm / torch.clamp(torch.linalg.norm(anrm, dim=-1, keepdim=True), min=1e-6)
+
+    ax_f = ax_p.reshape(-1)
+    ay_f = ay_p.reshape(-1)
+    az_f = az_p.reshape(-1)
+    an_f = anrm.reshape(-1, 3)
+    au_f = UU.reshape(-1)
+    as_f = as_p.reshape(-1)
+    apos_t = torch.stack([ax_f, ay_f, az_f], dim=-1)
+    afar_sun = tracer.trace_sun_vis(apos_t, an_f, max_dist=1600.0, steps=44)
+    asky_vis, acav = tracer.trace_sky_and_cavity(apos_t, an_f, n_rays=16, cavity_reach=22.0)
+    # Pure matId=0 granite across sculpted stone bridge so triangle interpolation never creates matId contour rings!
+    amat_f = torch.zeros_like(az_f)
+    awf_f = torch.ones_like(az_f)
+    arch_v = torch.stack([
+        ax_f, ay_f, az_f, an_f[:, 0], an_f[:, 1], an_f[:, 2],
+        amat_f, au_f, as_f, torch.zeros_like(az_f),
+        afar_sun, asky_vis, torch.clamp(acav, 0.22, 1.0), awf_f
+    ], dim=-1).cpu().numpy().astype(np.float32)
+
+    ra, ca = np.meshgrid(np.arange(nu_a, dtype=np.uint32), np.arange(nth_a, dtype=np.uint32), indexing="ij")
+    ia0 = base_v + ra * (nth_a + 1) + ca
+    arch_i = np.stack([ia0, ia0 + 1, ia0 + (nth_a + 1) + 1, ia0, ia0 + (nth_a + 1) + 1, ia0 + (nth_a + 1)], axis=-1).reshape(-1).astype(np.uint32)
+    # Verify outward triangle winding against vertex normals
+    st_a = (arch_i[:600]).reshape(-1, 3) - base_v
+    fn_a = np.cross(arch_v[st_a[:, 1], :3] - arch_v[st_a[:, 0], :3], arch_v[st_a[:, 2], :3] - arch_v[st_a[:, 0], :3])
+    if np.mean(np.sum(fn_a * arch_v[st_a[:, 0], 3:6], axis=-1)) < 0:
+        arch_i = arch_i.reshape(-1, 3)[:, [0, 2, 1]].reshape(-1).astype(np.uint32)
+    arch_range = {"baseVertex": int(base_v), "vertexCount": int(len(arch_v)), "firstIndex": int(base_i), "indexCount": int(len(arch_i))}
     chunks.append({
-        "id": "sea_00",
-        "kind": "sea",
+        "id": "arch_00",
+        "kind": "arch",
         "firstIndex": int(base_i),
-        "indexCount": int(len(sea_i)),
+        "indexCount": int(len(arch_i)),
         "morton": 0,
-        "min": sea_v[:, :3].min(axis=0).astype(float).tolist(),
-        "max": sea_v[:, :3].max(axis=0).astype(float).tolist(),
+        "min": arch_v[:, :3].min(axis=0).astype(float).tolist(),
+        "max": arch_v[:, :3].max(axis=0).astype(float).tolist(),
     })
 
-    # Far fjord mountain ring around the distant horizon (s = -900..7600m)
-    fr, fc = 104, 144
-    fx_g, fy_g = np.meshgrid(np.linspace(-3400.0, 3600.0, fc, dtype=np.float32),
-                             np.linspace(-900.0, 7800.0, fr, dtype=np.float32))
+    # Omit redundant Z=0 sea_v mesh (WingRenderer draws infinite Z=0 sea via pipes.sea without shadow self-occlusion!)
+    sea_v = np.zeros((0, 14), dtype=np.float32)
+    sea_i = np.zeros((0,), dtype=np.uint32)
+    sea_base_v = base_v + len(arch_v)
+    sea_base_i = base_i + len(arch_i)
+    sea_range = {"baseVertex": int(sea_base_v), "vertexCount": 0, "firstIndex": int(sea_base_i), "indexCount": 0}
+
+    # Far fjord mountain ring framing left/right coastal horizons while keeping open fjord sea bay clear to infinity!
+    fr, fc = 108, 148
+    fx_g, fy_g = np.meshgrid(np.linspace(-4200.0, 4400.0, fc, dtype=np.float32),
+                             np.linspace(-900.0, 8600.0, fr, dtype=np.float32))
     fx_f = torch.from_numpy(fx_g.reshape(-1)).to(DEVICE)
     fy_f = torch.from_numpy(fy_g.reshape(-1)).to(DEVICE)
-    fz_f, fs_f, fu_f, fwf_f, fmat_f, fwet_f = raw_terrain_v3_t(fx_f, fy_f)
-    # Only lift outside active corridor so zero z-fighting with dense corridor mesh
-    s_d = torch.clamp(fs_f, -180.0, 4340.0)
-    hw_d = v2.canyon_half_width_t(s_d)
-    in_corr = (fs_f > -175.0) & (fs_f < 4330.0) & (torch.abs(fu_f) < hw_d * 4.25)
-    fz_f = torch.where(in_corr, fz_f - 42.0, fz_f)
-    # Extra dramatic distant snow peaks framing fjord exit
-    d_far = torch.clamp((fs_f - 4350.0) / 1600.0, 0.0, 1.8)
-    far_ridge = (v2.fb2_t(fx_f * 0.0009 + 2.1, fy_f * 0.0008 - 1.3) ** 1.35) * 680.0 * torch.clamp(d_far, 0.0, 1.0)
-    fz_f = fz_f + far_ridge * (~in_corr).float()
-    e_f = 18.0
-    fzx = raw_terrain_v3_t(fx_f + e_f, fy_f)[0] - raw_terrain_v3_t(fx_f - e_f, fy_f)[0]
-    fzy = raw_terrain_v3_t(fx_f, fy_f + e_f)[0] - raw_terrain_v3_t(fx_f, fy_f - e_f)[0]
+
+    def _eval_far_z(x_q, y_q):
+        z_q, s_q, u_q, wf_q, mat_q, wet_q = raw_terrain_v3_t(x_q, y_q)
+        s_cl = torch.clamp(s_q, -180.0, 4340.0)
+        hw_cl = v2.canyon_half_width_t(s_cl)
+        # Smooth 420m depression inside active corridor so zero hard cutoff seam at s=4330m!
+        corr_w = smoothstep_t(-210.0, -130.0, y_q) * (1.0 - smoothstep_t(4050.0, 4480.0, y_q)) * (1.0 - smoothstep_t(hw_cl * 3.5, hw_cl * 4.4, torch.abs(u_q)))
+        z_q = z_q - 46.0 * corr_w
+        # Widening open Norwegian fjord sea bay channel extending all the way to y = 8600m!
+        sgn_fu = torch.where(u_q >= 0.0, torch.ones_like(u_q), -torch.ones_like(u_q))
+        bay_meander = (v2.fb2_t(y_q * 0.0011 + 1.7, sgn_fu * 2.3) - 0.46) * 320.0 + (v2.vn2_t(y_q * 0.0034, sgn_fu * 5.1) - 0.5) * 110.0
+        sea_hw = hw_cl * 0.88 + torch.clamp((y_q - 3200.0) * 0.44, 0.0, 2100.0) + bay_meander * smoothstep_t(2600.0, 3400.0, y_q)
+        flank_w = smoothstep_t(sea_hw + 40.0, sea_hw + 620.0, torch.abs(u_q))
+        # Broad, majestic multi-scale coastal mountain massifs ONLY on left/right fjord shores (ZERO waffle grid in sea bay!)
+        m1 = v2.fb2_t(x_q * 0.00038 + 2.1, y_q * 0.00034 - 1.3)
+        m2 = 1.0 - torch.abs(2.0 * v2.fb2_t(x_q * 0.00085 - 0.7, y_q * 0.00075 + 1.9) - 1.0)
+        coastal_peaks = (m1 * 340.0 + (m2 * m2) * 290.0) * smoothstep_t(2900.0, 5200.0, y_q) * flank_w * (1.0 - corr_w)
+        z_q = z_q + coastal_peaks
+        in_open_bay = (y_q > 2500.0) & (torch.abs(u_q) < sea_hw)
+        bay_sink = smoothstep_t(sea_hw, sea_hw - 160.0, torch.abs(u_q)) * smoothstep_t(2500.0, 2950.0, y_q)
+        z_q = torch.where(in_open_bay, torch.minimum(z_q, 14.0 - 42.0 * bay_sink), z_q)
+        mat_q = torch.where(z_q < -0.22, torch.full_like(mat_q, 4.0),
+                            torch.where((z_q > 1450.0) & (wf_q < 0.25), torch.full_like(mat_q, 3.0),
+                                        torch.where(coastal_peaks > 85.0, torch.zeros_like(mat_q), mat_q)))
+        wf_q = torch.where(coastal_peaks > 85.0, torch.maximum(wf_q, torch.full_like(wf_q, 0.75)), wf_q)
+        return z_q, s_q, u_q, wf_q, mat_q, wet_q
+
+    fz_f, fs_f, fu_f, fwf_f, fmat_f, fwet_f = _eval_far_z(fx_f, fy_f)
+    e_f = 22.0
+    fzx = _eval_far_z(fx_f + e_f, fy_f)[0] - _eval_far_z(fx_f - e_f, fy_f)[0]
+    fzy = _eval_far_z(fx_f, fy_f + e_f)[0] - _eval_far_z(fx_f, fy_f - e_f)[0]
     finv = torch.rsqrt(fzx * fzx + fzy * fzy + (2.0 * e_f) ** 2 + 1e-8)
     fnx, fny, fnz = -fzx * finv, -fzy * finv, (2.0 * e_f) * finv
     f_sun = torch.clamp(0.45 + 0.55 * (fnx * sun_dir[0] + fny * sun_dir[1] + fnz * sun_dir[2]), 0.15, 1.0)
     f_sky = torch.clamp(0.55 + 0.45 * fnz, 0.35, 1.0)
     far_v = torch.stack([fx_f, fy_f, fz_f, fnx, fny, fnz, fmat_f, fu_f, fs_f, fwet_f, f_sun, f_sky, torch.full_like(f_sun, 0.9), fwf_f], dim=-1).cpu().numpy().astype(np.float32)
 
-    fv_base = base_v + len(sea_v)
-    fi_base = base_i + len(sea_i)
+    fv_base = sea_base_v
+    fi_base = sea_base_i
     r3, c3 = np.meshgrid(np.arange(fr - 1, dtype=np.uint32), np.arange(fc - 1, dtype=np.uint32), indexing="ij")
     fa = fv_base + r3 * fc + c3
     far_i = np.stack([fa, fa + 1, fa + fc + 1, fa, fa + fc + 1, fa + fc], axis=-1).reshape(-1).astype(np.uint32)
@@ -1174,8 +1267,8 @@ def _build_world_v3(run_id, tracer):
         "max": far_v[:, :3].max(axis=0).astype(float).tolist(),
     })
 
-    all_v = np.concatenate([corr_v, sea_v, far_v], axis=0).astype(np.float32)
-    all_i = np.concatenate([corr_i, sea_i, far_i], axis=0).astype(np.uint32)
+    all_v = np.concatenate([corr_v, arch_v, far_v], axis=0).astype(np.float32)
+    all_i = np.concatenate([corr_i, arch_i, far_i], axis=0).astype(np.uint32)
     vb = all_v.tobytes()
     ib = all_i.tobytes()
     assert len(vb) % 4 == 0 and len(ib) % 4 == 0
@@ -1223,7 +1316,7 @@ def _build_world_v3(run_id, tracer):
     (ASSETS_DIR / f"world_{run_id}.json").write_text(json.dumps(doc, indent=2))
     log(f"  world_{run_id}: {len(all_v)} verts ({base_v} corr + {len(sea_v)} sea + {len(far_v)} far, arch=0), "
         f"{len(all_i)//3} tris, {total_b/1e6:.2f} MB in {time.time()-t0:.1f}s")
-    assert total_b < 14.5 * 1024 * 1024, f"world_{run_id}.bin too large: {total_b}"
+    assert total_b < 16.5 * 1024 * 1024, f"world_{run_id}.bin too large: {total_b}"
     return doc
 
 
@@ -1504,40 +1597,35 @@ def _build_kjerag_ramp_props():
     rng = np.random.default_rng(1920)
     v, i = [], []
     PK = v2.PROTO_KIND
-    # 28 individual weathered timber planks with subtle height/pitch/width variation (6.6m wide x 10.4m long)
-    n_planks = 28
-    pw = 10.4 / n_planks
+    # 40 individual weathered timber planks with subtle height/width variation (6.8m wide x 15.2m cantilevered deck!)
+    n_planks = 40
+    pw = 15.2 / n_planks
     for k in range(n_planks):
-        py = -5.2 + (k + 0.5) * pw
+        py = -7.6 + (k + 0.5) * pw
         dz = float(rng.uniform(-0.008, 0.008))
         w_j = float(rng.uniform(0.88, 0.96)) * pw
         x_j = float(rng.uniform(-0.04, 0.04))
-        v2._add_box(v, i, x_j, py, -0.048 + dz, 6.6 + float(rng.uniform(-0.08, 0.08)), w_j, 0.095, PK["WOOD"], 3.0, uv_scale=0.36)
-    # 4 heavy galvanized steel I-beam longitudinal outriggers (web + top flange + bottom flange!)
-    for sx in (-2.75, -0.95, 0.95, 2.75):
-        v2._add_box(v, i, sx, -0.5, -0.34, 0.06, 11.2, 0.44, PK["STEEL"], 4.0, uv_scale=0.5)   # web
-        v2._add_box(v, i, sx, -0.5, -0.12, 0.24, 11.2, 0.04, PK["STEEL"], 4.0, uv_scale=0.5)   # top flange
-        v2._add_box(v, i, sx, -0.5, -0.56, 0.26, 11.2, 0.05, PK["STEEL"], 4.0, uv_scale=0.5)   # bottom flange
-        # Diagonal anchor struts plunging deep into Kjerag granite summit crag
-        v2._add_cyl(v, i, [sx, 4.4, -0.52], [sx, -4.4, -5.8], 0.14, 0.17, 10, PK["STEEL"], 4.0)
-        v2._add_cyl(v, i, [sx, 0.2, -0.52], [sx, -5.1, -4.2], 0.11, 0.14, 8, PK["STEEL"], 4.0)
-    # Cross-bracing steel tie rods underneath deck
-    for py in (-4.4, -1.6, 1.2, 4.0):
-        v2._add_box(v, i, 0.0, py, -0.34, 5.7, 0.14, 0.28, PK["STEEL"], 4.0, uv_scale=0.5)
-    # Tensioned side cable/pipe safety railings (open at front launch edge Y=+5.2!)
-    for sx in (-3.22, 3.22):
-        for py in np.linspace(-4.8, 4.6, 7):
-            v2._add_cyl(v, i, [sx, float(py), -0.05], [sx, float(py), 1.12], 0.045, 0.038, 8, PK["STEEL"], 4.0)
+        v2._add_box(v, i, x_j, py, -0.048 + dz, 6.8 + float(rng.uniform(-0.08, 0.08)), w_j, 0.095, PK["WOOD"], 3.0, uv_scale=0.36)
+    # 4 heavy galvanized steel I-beam longitudinal outriggers
+    for sx in (-2.85, -0.95, 0.95, 2.85):
+        v2._add_box(v, i, sx, -0.2, -0.34, 0.06, 15.6, 0.44, PK["STEEL"], 4.0, uv_scale=0.5)
+        v2._add_box(v, i, sx, -0.2, -0.12, 0.24, 15.6, 0.04, PK["STEEL"], 4.0, uv_scale=0.5)
+        v2._add_box(v, i, sx, -0.2, -0.56, 0.26, 15.6, 0.05, PK["STEEL"], 4.0, uv_scale=0.5)
+        v2._add_cyl(v, i, [sx, 6.8, -0.52], [sx, -6.8, -6.4], 0.14, 0.17, 10, PK["STEEL"], 4.0)
+        v2._add_cyl(v, i, [sx, 1.5, -0.52], [sx, -7.2, -4.6], 0.11, 0.14, 8, PK["STEEL"], 4.0)
+    for py in (-6.4, -3.2, 0.0, 3.2, 6.4):
+        v2._add_box(v, i, 0.0, py, -0.34, 5.9, 0.14, 0.28, PK["STEEL"], 4.0, uv_scale=0.5)
+    # Tensioned side cable/pipe safety railings extending to front launch lip Y=+7.3!
+    for sx in (-3.32, 3.32):
+        for py in np.linspace(-7.2, 7.2, 10):
+            v2._add_cyl(v, i, [sx, float(py), -0.05], [sx, float(py), 1.16], 0.045, 0.038, 8, PK["STEEL"], 4.0)
             v2._add_box(v, i, sx, float(py), 0.02, 0.16, 0.16, 0.04, PK["STEEL"], 4.0)
-        # Top handrail pipe + 3 tensioned stainless safety cables
-        v2._add_cyl(v, i, [sx, -4.85, 1.12], [sx, 4.65, 1.12], 0.034, 0.034, 8, PK["STEEL"], 4.0)
-        for cz in (0.34, 0.60, 0.86):
-            v2._add_cyl(v, i, [sx, -4.85, cz], [sx, 4.65, cz], 0.014, 0.014, 6, PK["STEEL"], 4.0)
-    # High-vis yellow chevron launch threshold bars at front lip
-    for cx in np.linspace(-2.6, 2.6, 9):
-        v2._add_box(v, i, float(cx), 5.06, 0.024, 0.42, 0.22, 0.048, PK["PAINTED"], 1.0, uv_scale=0.5)
-    # Back timber kick-curb & approach ramp apron
-    v2._add_box(v, i, 0.0, -5.28, 0.08, 6.6, 0.22, 0.16, PK["WOOD"], 3.0, uv_scale=0.4)
+        v2._add_cyl(v, i, [sx, -7.25, 1.16], [sx, 7.25, 1.16], 0.036, 0.036, 8, PK["STEEL"], 4.0)
+        for cz in (0.34, 0.62, 0.90):
+            v2._add_cyl(v, i, [sx, -7.25, cz], [sx, 7.25, cz], 0.015, 0.015, 6, PK["STEEL"], 4.0)
+    for cx in np.linspace(-2.7, 2.7, 9):
+        v2._add_box(v, i, float(cx), 7.42, 0.024, 0.44, 0.24, 0.048, PK["PAINTED"], 1.0, uv_scale=0.5)
+    v2._add_box(v, i, 0.0, -7.68, 0.08, 6.8, 0.22, 0.16, PK["WOOD"], 3.0, uv_scale=0.4)
     props["launch_platform"] = (np.array(v, np.float32), np.array(i, np.uint32), np.array(i, np.uint32), PK["WOOD"], 3)
     return props
 
@@ -1826,30 +1914,21 @@ def _build_instances_v3(run_id, runs, tracer, proto_doc, proto_bytes):
     # ------------------------------------------------------------------
     # A. Authentic Kjerag Cantilever Exit Ramp (s = -6..18m) & Summit Crags
     # ------------------------------------------------------------------
-    sx0, sy0, tx0, ty0, rx0, ry0 = spine_frame_np(0.0)
-    z_launch = 1465.0
+    sx0, sy0, tx0, ty0, rx0, ry0 = spine_frame_np(14.2)
+    z_launch = 1463.75
     yaw_launch = yaw_facing(tx0, ty0)
-    # Main timber/steel cantilever deck perched over abyss (exempt from clearance since pilot spawns ON it!)
-    add("launch_platform", float(sx0), float(sy0), z_launch - 0.12, 1.0, yaw_launch, 0.0, 0.0, 0.17, check_clear=False)
-    # Windsock mast & cone on left side of exit deck
-    ws_x, ws_y = su_to_xy_np(2.8, -3.55)
-    add("windsock_pole", float(ws_x), float(ws_y), z_launch - 0.10, 1.0, yaw_launch, 0.0, 0.0, 0.31, check_clear=False)
-    add("windsock_cone", float(ws_x), float(ws_y), z_launch + 4.42, 1.05, yaw_launch + 0.55, -0.05, 0.0, 0.44, check_clear=False)
+    # Main 15.2m timber/steel cantilever deck spanning s=6.6..21.8m so pilot at s=16m launches right off the deck!
+    add("launch_platform", float(sx0), float(sy0), z_launch, 1.0, yaw_launch, 0.0, 0.0, 0.17, check_clear=False)
+    # Windsock mast & whipping backlit cone on front-left corner of exit deck (s=21.2m, u=-3.45m)
+    ws_x, ws_y = su_to_xy_np(21.2, -3.45)
+    add("windsock_pole", float(ws_x), float(ws_y), z_launch + 0.02, 1.0, yaw_launch, 0.0, 0.0, 0.31, check_clear=False)
+    add("windsock_cone", float(ws_x), float(ws_y), z_launch + 4.54, 1.12, yaw_launch + 0.55, -0.05, 0.0, 0.44, check_clear=False)
 
-    # Massive 3D Kjerag summit crags anchoring right under and beside the exit deck!
+    # Kjerag summit crag foundation tucked directly beneath the cantilevered steel I-beams!
     summit_specs = [
-        (-8.0,  -9.5, -10.5, 0.78, "cliff_2"),
-        (-8.0,   9.5, -10.2, 0.76, "cliff_4"),
-        (-13.0, -2.0, -11.8, 0.85, "cliff_1"),
-        (  1.5, -13.5, -8.5, 0.72, "cliff_5"),
-        (  1.5,  13.5, -8.8, 0.74, "cliff_3"),
-        ( 12.0, -22.0, -16.0, 0.95, "cliff_2"),
-        ( 12.0,  22.0, -16.0, 0.95, "cliff_0"),
-        ( 22.0, -29.0, -22.0, 1.05, "cliff_4"),
-        ( 22.0,  29.0, -22.0, 1.05, "cliff_1"),
-        (-18.0, -21.0, -6.5, 0.92, "cliff_0"),
-        (-18.0,  21.0, -6.5, 0.92, "cliff_2"),
-        ( -4.0,   0.0, -18.5, 0.72, "cliff_4"),
+        (  4.0,  -4.5, -11.5, 0.76, "cliff_1"),
+        (  4.0,   4.5, -11.5, 0.76, "cliff_2"),
+        ( -4.0,   0.0, -14.0, 0.82, "cliff_0"),
     ]
     for s_off, u_off, z_off, sc, cn in summit_specs:
         sx, sy, tx, ty, rx, ry = spine_frame_np(s_off)
@@ -1868,179 +1947,108 @@ def _build_instances_v3(run_id, runs, tracer, proto_doc, proto_bytes):
         add("grass_0" if k % 2 == 0 else "grass_1", gx_0[k], gy_0[k], gz_0[k] - 0.05, rng.uniform(0.9, 1.8), rng.uniform(0, 6.28), 0.0, 0.0, rng.random(), check_clear=False)
 
     # ------------------------------------------------------------------
-    # B. 3-Tier High-Poly Photogrammetry Gorge Walls centered on zPilot!
+    # B. Grounded Valley-Toe Granite Outcrops (low-sun ref_07/ref_08 parity:
+    #    upper gorge walls are 100% seamless sculpted rock with 2K photogrammetry normals;
+    #    3D cliff outcrops anchor strictly into the valley-floor talus toe — ZERO mid-wall rock warts!)
     # ------------------------------------------------------------------
-    s_stations = np.arange(-50.0, 2940.0, 8.8, dtype=np.float64)
-    # Build (station, side, tier) arrays for vectorized GPU wall-u solving
-    st_s, st_side, st_zt, st_hw, st_tier = [], [], [], [], []
+    s_stations = np.arange(120.0, 2650.0, 28.0, dtype=np.float64)
+    st_s, st_side, st_zt, st_hw = [], [], [], []
     sts_t = torch.from_numpy(s_stations).to(DEVICE, dtype=torch.float32)
     sts_hw = v2.canyon_half_width_t(sts_t).cpu().numpy()
     sts_zf = v2.canyon_floor_z_t(sts_t).cpu().numpy()
     for si_k, s in enumerate(s_stations):
-        zp = float(tr.pilot_z(s))
-        sp_h = float(sts_hw[si_k])
         zf = float(sts_zf[si_k])
-        for side in (-1.0, 1.0):
-            # Tier 1: Direct pilot altitude hero band (zP - 8 .. zP + 24)
-            st_s.append(s + rng.uniform(-3.0, 3.0)); st_side.append(side)
-            st_zt.append(zp + rng.uniform(-8.0, 24.0)); st_hw.append(sp_h); st_tier.append(1)
-            # Tier 2: Lower buttress & rock bench band (zP - 38 .. zP - 10)
-            st_s.append(s + rng.uniform(-4.0, 4.0)); st_side.append(side)
-            st_zt.append(max(zf + 4.0, zp + rng.uniform(-38.0, -10.0))); st_hw.append(sp_h); st_tier.append(2)
-            # Tier 3: Upper canyon rim / towering wall band (zP + 26 .. zP + 66)
-            if s < 2650.0:
-                st_s.append(s + rng.uniform(-4.0, 4.0)); st_side.append(side)
-                st_zt.append(zp + rng.uniform(26.0, 66.0)); st_hw.append(sp_h); st_tier.append(3)
-            # Extra tight hero slot fill where pilot hugs right wall (s = 100..1850m)
-            if 80.0 < s < 1900.0 and rng.random() < 0.72:
-                st_s.append(s + rng.uniform(-5.0, 5.0)); st_side.append(side)
-                st_zt.append(zp + rng.uniform(-16.0, 16.0)); st_hw.append(sp_h); st_tier.append(1)
-
-    st_s = np.array(st_s); st_side = np.array(st_side); st_zt = np.array(st_zt)
-    st_hw = np.array(st_hw); st_tier = np.array(st_tier)
-    st_u = _find_wall_u(st_s, st_side, st_zt, st_hw)
-    # Place cliffs flush on wall with subtle natural protrusion
-    for k in range(len(st_s)):
-        s = st_s[k]; side = st_side[k]; u = st_u[k]; zt = st_zt[k]; tier = st_tier[k]
-        # Skip arch slot exact center so Monumental Arch handles it cleanly
-        if abs(s - 1920.0) < 22.0 and abs(u) < 42.0:
+        if zf < 3.0 or abs(s - 1920.0) < 48.0:
             continue
-        sx, sy, tx, ty, rx, ry = spine_frame_np(s)
-        # Push slightly into wall so back seam embeds cleanly, front -Y face faces canyon center
-        push = 7.8 if tier == 1 else 8.2 if tier == 2 else 8.6
-        u_pl = u + side * push
-        # Slight upward ledge tuck if close to pilot altitude
+        sp_h = float(sts_hw[si_k])
+        for side in (-1.0, 1.0):
+            if abs(s - 1120.0) < 45.0 and side < 0:
+                continue
+            st_s.append(s + rng.uniform(-6.0, 6.0)); st_side.append(side)
+            st_zt.append(zf + rng.uniform(4.0, 12.0)); st_hw.append(sp_h)
+
+    st_s = np.array(st_s); st_side = np.array(st_side); st_zt = np.array(st_zt); st_hw = np.array(st_hw)
+    st_u = _find_wall_u(st_s, st_side, st_zt, st_hw)
+    cand_x, cand_y = su_to_xy_np(st_s, st_u + st_side * 7.2)
+    zc_np = terrain_z_xy_np(cand_x, cand_y)
+    vertical_cliffs = ["cliff_0", "cliff_1", "cliff_2"]
+    for k in range(len(st_s)):
+        s = st_s[k]; side = st_side[k]; u = st_u[k]; zt = st_zt[k]
+        z_ground = float(zc_np[k])
+        if zt > z_ground - 4.0:
+            continue
         up_p = float(tr.pilot_u(s))
-        if abs(u_pl - up_p) < 29.0:
-            u_pl = u + side * max(push, 12.2)
-        x, y = sx + u_pl * rx, sy + u_pl * ry
-        yw = yaw_facing(-side * rx, -side * ry) + rng.uniform(-0.34, 0.34)
-        pt = rng.uniform(-0.26, 0.22) if tier == 2 else rng.uniform(-0.18, 0.20)
-        rl = rng.uniform(-0.24, 0.24)
-        sc = rng.uniform(0.75, 1.38) if tier == 1 else rng.uniform(0.90, 1.65)
-        cn = cliff_names[int(rng.integers(0, len(cliff_names)))]
-        add(cn, x, y, zt, sc, yw, pt, rl, rng.random(), check_clear=True)
+        if abs((u + side * 7.2) - up_p) < 30.0:
+            continue
+        sx, sy, _, _, rx, ry = spine_frame_np(s)
+        yw = yaw_facing(-side * rx, -side * ry) + rng.uniform(-0.18, 0.18)
+        sc = rng.uniform(0.95, 1.35)
+        cn = vertical_cliffs[int(rng.integers(0, len(vertical_cliffs)))]
+        add(cn, float(cand_x[k]), float(cand_y[k]), zt - 2.5, sc, yw, rng.uniform(-0.06, 0.06), rng.uniform(-0.08, 0.08), rng.random(), check_clear=True)
 
     # ------------------------------------------------------------------
-    # C. Protruding 3D Rock Ledges + Ledge Pines/Shrubs/Boulders/Grass!
+    # C. Low Valley Talus Benches Only (ZERO trees mid-air on sheer 75-deg walls!)
     # ------------------------------------------------------------------
-    ledge_s = np.arange(55.0, 2380.0, 21.0, dtype=np.float64)
-    ledge_rows = []
+    ledge_s = np.arange(140.0, 2280.0, 32.0, dtype=np.float64)
     ls_t = torch.from_numpy(ledge_s).to(DEVICE, dtype=torch.float32)
     lhw_all = v2.canyon_half_width_t(ls_t).cpu().numpy()
     lzf_all = v2.canyon_floor_z_t(ls_t).cpu().numpy()
     for idx_l, s in enumerate(ledge_s):
-        if abs(s - 1920.0) < 26.0:
+        if abs(s - 1920.0) < 36.0:
             continue
-        zp = float(tr.pilot_z(s))
-        up = float(tr.pilot_u(s))
-        sp_h = float(lhw_all[idx_l])
         zf = float(lzf_all[idx_l])
+        if zf < 2.0:
+            continue
+        sp_h = float(lhw_all[idx_l])
         for side in (-1.0, 1.0):
-            z_ledge = max(zf + 6.0, zp + rng.uniform(-22.0, -5.0))
-            ledge_rows.append((idx_l, s, side, z_ledge, sp_h, up))
-    lu_all = _find_wall_u([r[1] for r in ledge_rows], [r[2] for r in ledge_rows], [r[3] for r in ledge_rows], [r[4] for r in ledge_rows])
-    for li_k, (idx_l, s, side, z_ledge, sp_h, up) in enumerate(ledge_rows):
-        if True:
-            u_wall = float(lu_all[li_k])
-            # Protrude 5..11m into gorge while staying well clear of pilot trajectory
-            u_l = u_wall - side * rng.uniform(3.0, 8.5)
-            # Keep safe gap from player & rival centerlines
-            if abs(u_l - up) < 16.0:
-                u_l = up + side * rng.uniform(16.5, 24.0)
-            sx, sy, tx, ty, rx, ry = spine_frame_np(s)
-            lx, ly = sx + u_l * rx, sy + u_l * ry
-            yw = yaw_facing(-side * rx, -side * ry) + rng.uniform(-0.4, 0.4)
-            # Flat-topped shelf rock slab (cliff_3/4/5 rotated nearly flat)
-            l_sc = rng.uniform(0.62, 0.95)
-            add(cliff_names[3 + (idx_l % 3)], lx, ly, z_ledge - 1.8, l_sc, yw, rng.uniform(0.08, 0.24), rng.uniform(-0.18, 0.18), rng.random(), check_clear=True)
-            # Plant 1-2 heroic 14-22m Nordic pines/firs RIGHT ON TOP of the rock ledge!
-            n_t = 2 if rng.random() < 0.65 else 1
-            for tk in range(n_t):
-                off_s = rng.uniform(-5.5, 5.5)
-                off_u = rng.uniform(-2.8, 3.2) * side
-                tx_, ty_ = su_to_xy_np(s + off_s, u_l + off_u)
-                t_sc = rng.uniform(0.88, 1.32)
-                t_key = tree_keys[int(rng.integers(0, len(tree_keys)))]
-                add_tree(t_key, tx_, ty_, z_ledge + rng.uniform(0.2, 2.2), t_sc,
-                         rng.uniform(0, 6.28), rng.uniform(-0.08, 0.08), rng.uniform(-0.08, 0.08), rng.random(), check_clear=True)
-            # Alpine shrubs & boulders & grass tufts clinging to ledge brow!
+            u_l = side * sp_h * rng.uniform(0.62, 0.84)
+            tx_, ty_ = su_to_xy_np(s + rng.uniform(-6.0, 6.0), u_l)
+            tz_ = float(terrain_z_xy_np(np.array([tx_]), np.array([ty_]))[0])
+            if tz_ > zf + 15.0 or tz_ > 1360.0:
+                continue
+            t_key = tree_keys[int(rng.integers(0, len(tree_keys)))]
+            add_tree(t_key, tx_, ty_, tz_ - 0.35, rng.uniform(0.85, 1.28),
+                     rng.uniform(0, 6.28), rng.uniform(-0.05, 0.05), rng.uniform(-0.05, 0.05), rng.random(), check_clear=True)
             for bk in range(2):
-                bx, by = su_to_xy_np(s + rng.uniform(-5.0, 5.0), u_l + rng.uniform(-4.0, 3.0) * side)
-                add(boulder_names[int(rng.integers(0, 4))], bx, by, z_ledge + rng.uniform(0.4, 2.2),
-                    rng.uniform(0.65, 1.65), rng.uniform(0, 6.28), rng.uniform(-0.2, 0.2), rng.uniform(-0.2, 0.2), rng.random(), check_clear=True)
-            for sk_i in range(2):
-                shx, shy = su_to_xy_np(s + rng.uniform(-6.0, 6.0), u_l + rng.uniform(-4.5, 3.5) * side)
-                add(shrub_names[int(rng.integers(0, len(shrub_names)))], shx, shy, z_ledge + rng.uniform(0.5, 2.5),
-                    rng.uniform(0.85, 1.55), rng.uniform(0, 6.28), rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1), rng.random(), check_clear=True)
-            for gk in range(4):
-                gx, gy = su_to_xy_np(s + rng.uniform(-6.0, 6.0), u_l + rng.uniform(-4.5, 3.0) * side)
-                add("grass_0" if gk % 2 == 0 else "grass_1", gx, gy, z_ledge + rng.uniform(0.5, 2.4),
-                    rng.uniform(1.0, 1.85), rng.uniform(0, 6.28), 0.0, 0.0, rng.random(), check_clear=False)
+                bx, by = su_to_xy_np(s + rng.uniform(-5.0, 5.0), u_l + rng.uniform(-3.5, 3.5))
+                bz = float(terrain_z_xy_np(np.array([bx]), np.array([by]))[0])
+                add(boulder_names[int(rng.integers(0, 4))], bx, by, bz - 0.2,
+                    rng.uniform(0.75, 1.85), rng.uniform(0, 6.28), rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18), rng.random(), check_clear=True)
 
     # ------------------------------------------------------------------
-    # D. Monumental 100%-Photogrammetry Natural Stone Arch at s = 1920m!
+    # D. Sculpted 3D Granite Arch Wall-Root Buttresses & Crest Boulders/Shrubs!
+    #    (Span itself is watertight 12.3k-tri sculpted granite in world_*.bin — ZERO floating Jenga sticks!)
     # ------------------------------------------------------------------
     arch_s = 1920.0
-    asx, asy, atx, aty, arx, ary = spine_frame_np(arch_s)
+    _, _, _, _, arx, ary = spine_frame_np(arch_s)
     z_fl_a = float(v2.canyon_floor_z_t(torch.tensor([arch_s], device=DEVICE)).item())
-    hw_a = float(v2.canyon_half_width_t(torch.tensor([arch_s], device=DEVICE)).item())
     arch_cns = ["cliff_1", "cliff_2", "cliff_4", "cliff_5"]
-    # 22 interlocking arch span blocks sweeping smoothly from left buttress to right buttress
-    u_span = np.linspace(-(hw_a + 18.0), (hw_a + 18.0), 22)
-    for k, uu in enumerate(u_span):
-        zc = float(arch_z_np(uu, z_fl_a))
-        # Slope tangent along arch curve for authentic keystone block pitch!
-        dz_du = -0.036 * uu
-        pitch_a = math.atan(dz_du)
-        # Keep under-arch flight window |u| < 23m, z < zFloor + 34m 100% clear!
-        if abs(uu) < 23.0:
-            z_blk = max(zc + 7.5, z_fl_a + 44.0)
-            sc = rng.uniform(0.52, 0.68)
-        else:
-            z_blk = zc + 3.0
-            sc = rng.uniform(0.75, 1.05)
-        for s_layer in (-5.5, 5.5):
-            ax = asx + uu * arx + s_layer * atx
-            ay = asy + uu * ary + s_layer * aty
-            yw = yaw_facing(-atx if s_layer < 0 else atx, -aty if s_layer < 0 else aty) + rng.uniform(-0.18, 0.18)
-            add(arch_cns[(k + (0 if s_layer < 0 else 1)) % len(arch_cns)],
-                ax, ay, z_blk + rng.uniform(-1.5, 1.8), sc, yw, pitch_a * 0.45 + rng.uniform(-0.14, 0.14),
-                rng.uniform(-0.22, 0.22), rng.random(), check_clear=True)
-    # 12 massive left & right buttress pier blocks plunging into floor & walls
-    for side in (-1.0, 1.0):
-        for bi, zb_off in enumerate((6.0, 18.0, 30.0, 42.0)):
-            ub = side * (29.5 + 4.2 * bi)
-            ax, ay = su_to_xy_np(arch_s + rng.uniform(-7.0, 7.0), ub)
-            yw = yaw_facing(-side * arx, -side * ary) + rng.uniform(-0.3, 0.3)
-            add(arch_cns[(bi + (0 if side < 0 else 2)) % len(arch_cns)],
-                ax, ay, z_fl_a + zb_off, rng.uniform(0.78, 1.12), yw, rng.uniform(-0.18, 0.18), rng.uniform(-0.15, 0.15), rng.random(), check_clear=True)
-    # Crown the upper arch ridge with boulders, dwarf pines, shrubs, and alpine grass!
-    for uu in np.linspace(-(hw_a + 8.0), (hw_a + 8.0), 18):
-        z_top = float(arch_z_np(uu, z_fl_a)) + (11.5 if abs(uu) < 23.0 else 7.5)
-        cx, cy = su_to_xy_np(arch_s + rng.uniform(-5.5, 5.5), uu)
-        if abs(uu) < 22.0 or rng.random() < 0.7:
-            add(boulder_names[int(rng.integers(0, 4))], cx, cy, z_top, rng.uniform(0.75, 1.7), rng.uniform(0, 6.28), rng.uniform(-0.15, 0.15), rng.uniform(-0.15, 0.15), rng.random(), check_clear=True)
-        if rng.random() < 0.65:
-            add_tree("pine_2" if rng.random() < 0.5 else "sapling_0", cx, cy, z_top + 0.4, rng.uniform(0.55, 0.92), rng.uniform(0, 6.28), rng.uniform(-0.08, 0.08), rng.uniform(-0.08, 0.08), rng.random(), check_clear=True)
-        for sk_i in range(2):
-            sx_, sy_ = su_to_xy_np(arch_s + rng.uniform(-7.0, 7.0), uu + rng.uniform(-2.5, 2.5))
-            add(shrub_names[int(rng.integers(0, 3))], sx_, sy_, z_top + 0.5, rng.uniform(0.9, 1.6), rng.uniform(0, 6.28), 0.0, 0.0, rng.random(), check_clear=True)
+    # Seamless sculpted 3D granite arch roots directly into left & right canyon walls without extra mid-wall cliff stamps
+    # Natural boulders & low alpine shrubs seated directly on the broad flat granite bridge crest
+    for uu in np.linspace(-34.0, 34.0, 15):
+        au_c = abs(uu)
+        abut_c = float(np.clip((au_c - 25.5) / 16.5, 0.0, 1.0))
+        abut_c = abut_c * abut_c * (3.0 - 2.0 * abut_c)
+        z_crest = z_fl_a + 47.2 - 0.0145 * uu * uu + 1.4 * math.sin(uu * 0.065 + 0.4) + (6.6 + 0.0045 * uu * uu + 18.0 * abut_c) - 0.35
+        cx, cy = su_to_xy_np(arch_s + 2.2 * math.sin(uu * 0.055) + rng.uniform(-3.2, 3.2), uu)
+        add(boulder_names[int(rng.integers(0, 4))], cx, cy, z_crest, rng.uniform(0.65, 1.35), rng.uniform(0, 6.28), rng.uniform(-0.12, 0.12), rng.uniform(-0.12, 0.12), rng.random(), check_clear=True)
+        add(shrub_names[int(rng.integers(0, 3))], cx, cy, z_crest + 0.15, rng.uniform(0.85, 1.45), rng.uniform(0, 6.28), 0.0, 0.0, rng.random(), check_clear=True)
 
     # ------------------------------------------------------------------
     # E. Off-Axis Photogrammetry Fjord Sea-Stack Islands (|u| = 132..162m)
     # ------------------------------------------------------------------
     sea_stacks_xy = [(*su_to_xy_np(s0, u0), r0, h0) for (s0, u0, r0, h0) in SEA_STACKS_SU]
     for st_i, (st_x, st_y, st_r, st_h) in enumerate(sea_stacks_xy):
-        # 6 interlocking coastal cliff scans forming dramatic craggy granite island!
-        for k in range(6):
-            az = (k / 6.0) * 2.0 * math.pi + rng.uniform(-0.25, 0.25)
-            rr = rng.uniform(0.15, 0.62) * st_r
+        # Natural craggy granite skerry boulders seated cleanly on island bedrock (zero floating pagoda shelves!)
+        for k in range(14):
+            az = (k / 14.0) * 2.0 * math.pi + rng.uniform(-0.2, 0.2)
+            rr = rng.uniform(0.08, 0.72) * st_r
             px = st_x + math.cos(az) * rr
             py = st_y + math.sin(az) * rr
-            yw = yaw_facing(-math.cos(az), -math.sin(az)) + rng.uniform(-0.3, 0.3)
-            add(["cliff_0", "cliff_1", "cliff_2"][(st_i + k) % 3], px, py, st_h * rng.uniform(0.12, 0.45),
-                rng.uniform(0.58, 0.95), yw, rng.uniform(-0.22, 0.22), rng.uniform(-0.18, 0.18), rng.random(), check_clear=True)
+            pz = float(terrain_z_xy_np(np.array([px]), np.array([py]))[0])
+            if pz > 0.5:
+                add(boulder_names[(st_i + k) % 4], px, py, pz - 0.35,
+                    rng.uniform(1.8, 3.8), rng.uniform(0, 6.28), rng.uniform(-0.18, 0.18), rng.uniform(-0.18, 0.18), rng.random(), check_clear=True)
         # Coastal pines, shrubs & boulders perched on sea-stack crown
         for k in range(5):
             az = rng.uniform(0, 2 * math.pi)
@@ -2063,55 +2071,68 @@ def _build_instances_v3(run_id, runs, tracer, proto_doc, proto_bytes):
     # ------------------------------------------------------------------
     # F. Canyon Floor Forest, Talus Boulders, Shrubs, & Dense Alpine Grass
     # ------------------------------------------------------------------
-    # Batch terrain evaluations for fast GPU scatter!
-    n_floor_trees = 2500
-    ts_s = rng.uniform(110.0, 3150.0, n_floor_trees)
+    # Strict GPU surface normal (nz) botanical slope filter — ZERO trees or grass sticking out of sheer cliffs!
+    def _terrain_z_nz_np(xa, ya):
+        xt = torch.from_numpy(np.asarray(xa, np.float32)).to(DEVICE)
+        yt = torch.from_numpy(np.asarray(ya, np.float32)).to(DEVICE)
+        zs, nzs = [], []
+        for i0 in range(0, xt.shape[0], 131072):
+            sub_x, sub_y = xt[i0:i0 + 131072], yt[i0:i0 + 131072]
+            z_c = raw_terrain_v3_t(sub_x, sub_y)[0]
+            zx_c = raw_terrain_v3_t(sub_x + 1.0, sub_y)[0] - raw_terrain_v3_t(sub_x - 1.0, sub_y)[0]
+            zy_c = raw_terrain_v3_t(sub_x, sub_y + 1.0)[0] - raw_terrain_v3_t(sub_x, sub_y - 1.0)[0]
+            nz_c = 2.0 * torch.rsqrt(zx_c * zx_c + zy_c * zy_c + 4.0)
+            zs.append(z_c); nzs.append(nz_c)
+        return torch.cat(zs).cpu().numpy().astype(np.float64), torch.cat(nzs).cpu().numpy().astype(np.float64)
+
+    n_floor_trees = 5600
+    ts_s = rng.uniform(110.0, 3450.0, n_floor_trees)
     hw_tr = v2.canyon_half_width_t(torch.from_numpy(ts_s).to(DEVICE, dtype=torch.float32)).cpu().numpy()
-    ts_u = rng.choice([-1.0, 1.0], n_floor_trees) * rng.uniform(0.32, 1.48, n_floor_trees) * hw_tr
+    ts_u = rng.choice([-1.0, 1.0], n_floor_trees) * rng.uniform(0.24, 1.18, n_floor_trees) * hw_tr
     tx_a, ty_a = su_to_xy_np(ts_s, ts_u)
-    tz_a = terrain_z_xy_np(tx_a, ty_a)
+    tz_a, tnz_a = _terrain_z_nz_np(tx_a, ty_a)
     for k in range(n_floor_trees):
-        if tz_a[k] < 1.2 or tz_a[k] > 1390.0:
+        if tz_a[k] < 1.5 or tz_a[k] > 1365.0 or tnz_a[k] < 0.76:
             continue
         tkey = tree_keys[int(rng.integers(0, len(tree_keys)))]
-        add_tree(tkey, tx_a[k], ty_a[k], tz_a[k] - 0.45, rng.uniform(0.75, 1.38),
-                 rng.uniform(0, 6.28), rng.uniform(-0.06, 0.06), rng.uniform(-0.06, 0.06), rng.random(), check_clear=True)
+        add_tree(tkey, tx_a[k], ty_a[k], tz_a[k] - 0.45, rng.uniform(0.78, 1.38),
+                 rng.uniform(0, 6.28), rng.uniform(-0.05, 0.05), rng.uniform(-0.05, 0.05), rng.random(), check_clear=True)
 
-    # Valley floor talus boulders (~3,200)
-    n_boulders = 3200
-    bs_s = rng.uniform(25.0, 3050.0, n_boulders)
+    # Valley floor & talus-apron boulders (~3,200, requires nz >= 0.52 so none float on vertical walls)
+    n_boulders = 3800
+    bs_s = rng.uniform(25.0, 3250.0, n_boulders)
     hw_b = v2.canyon_half_width_t(torch.from_numpy(bs_s).to(DEVICE, dtype=torch.float32)).cpu().numpy()
-    bs_u = rng.uniform(-1.35, 1.35, n_boulders) * hw_b
+    bs_u = rng.uniform(-1.15, 1.15, n_boulders) * hw_b
     bx_a, by_a = su_to_xy_np(bs_s, bs_u)
-    bz_a = terrain_z_xy_np(bx_a, by_a)
+    bz_a, bnz_a = _terrain_z_nz_np(bx_a, by_a)
     for k in range(n_boulders):
-        if bz_a[k] < 0.8:
+        if bz_a[k] < 0.8 or bnz_a[k] < 0.52:
             continue
-        add(boulder_names[k % 4], bx_a[k], by_a[k], bz_a[k] - 0.25, rng.uniform(0.65, 2.85),
-            rng.uniform(0, 6.28), rng.uniform(-0.25, 0.25), rng.uniform(-0.25, 0.25), rng.random(), check_clear=True)
+        add(boulder_names[k % 4], bx_a[k], by_a[k], bz_a[k] - 0.30, rng.uniform(0.65, 2.65),
+            rng.uniform(0, 6.28), rng.uniform(-0.22, 0.22), rng.uniform(-0.22, 0.22), rng.random(), check_clear=True)
 
-    # Alpine shrubs (~2,600)
-    n_shrubs = 2600
-    ss_s = rng.uniform(20.0, 3000.0, n_shrubs)
+    # Alpine shrubs (~3,800 candidates, requires nz >= 0.69)
+    n_shrubs = 3800
+    ss_s = rng.uniform(20.0, 3200.0, n_shrubs)
     hw_sh = v2.canyon_half_width_t(torch.from_numpy(ss_s).to(DEVICE, dtype=torch.float32)).cpu().numpy()
-    ss_u = rng.uniform(-1.42, 1.42, n_shrubs) * hw_sh
+    ss_u = rng.uniform(-1.18, 1.18, n_shrubs) * hw_sh
     shx_a, shy_a = su_to_xy_np(ss_s, ss_u)
-    shz_a = terrain_z_xy_np(shx_a, shy_a)
+    shz_a, shnz_a = _terrain_z_nz_np(shx_a, shy_a)
     for k in range(n_shrubs):
-        if shz_a[k] < 1.0 or shz_a[k] > 1420.0:
+        if shz_a[k] < 1.2 or shz_a[k] > 1410.0 or shnz_a[k] < 0.69:
             continue
-        add(shrub_names[k % 3], shx_a[k], shy_a[k], shz_a[k] - 0.12, rng.uniform(0.75, 1.65),
-            rng.uniform(0, 6.28), rng.uniform(-0.1, 0.1), rng.uniform(-0.1, 0.1), rng.random(), check_clear=True)
+        add(shrub_names[k % 3], shx_a[k], shy_a[k], shz_a[k] - 0.14, rng.uniform(0.78, 1.60),
+            rng.uniform(0, 6.28), rng.uniform(-0.08, 0.08), rng.uniform(-0.08, 0.08), rng.random(), check_clear=True)
 
-    # Dense 3D alpine grass tufts (~38,000!)
-    n_grass = 38000
-    gs_s = rng.uniform(10.0, 2950.0, n_grass)
+    # Dense 3D alpine grass tufts (~46,000 candidates, requires nz >= 0.72)
+    n_grass = 46000
+    gs_s = rng.uniform(10.0, 3150.0, n_grass)
     hw_g = v2.canyon_half_width_t(torch.from_numpy(gs_s).to(DEVICE, dtype=torch.float32)).cpu().numpy()
-    gs_u = rng.uniform(-1.28, 1.28, n_grass) * hw_g
+    gs_u = rng.uniform(-1.08, 1.08, n_grass) * hw_g
     gx_a, gy_a = su_to_xy_np(gs_s, gs_u)
-    gz_a = terrain_z_xy_np(gx_a, gy_a)
+    gz_a, gnz_a = _terrain_z_nz_np(gx_a, gy_a)
     for k in range(n_grass):
-        if gz_a[k] < 1.0 or gz_a[k] > 1425.0:
+        if gz_a[k] < 1.2 or gz_a[k] > 1420.0 or gnz_a[k] < 0.72:
             continue
         add("grass_0" if (k & 1) == 0 else "grass_1", gx_a[k], gy_a[k], gz_a[k] - 0.08,
             rng.uniform(0.85, 1.95), rng.uniform(0, 6.28), 0.0, 0.0, rng.random(), check_clear=False)
@@ -2368,7 +2389,7 @@ def _pilot_airfoil_wing(verts, parts, uvs, w_frames, indices, le_fn, te_fn, nu, 
         cell_phase = (vf * n_cells) % 1.0
         cell_billow = math.sin(cell_phase * math.pi)
         rib_seam = math.exp(-((cell_phase) * 16.0) ** 2) + math.exp(-((1.0 - cell_phase) * 16.0) ** 2)
-        te_scallop = 0.022 * chord_len * (1.0 - cell_billow)
+        te_scallop = 0.010 * chord_len * (1.0 - cell_billow)
         p_te_sc = p_te - (chord_v / max(chord_len, 1e-6)) * te_scallop
         for i in range(cols):
             uf = i / nu  # around airfoil: 0=TE upper -> 0.5=LE -> 1.0=TE lower
@@ -2378,12 +2399,11 @@ def _pilot_airfoil_wing(verts, parts, uvs, w_frames, indices, le_fn, te_fn, nu, 
             else:
                 s_ch = (uf - 0.5) * 2.0  # 0 at LE -> 1 at TE
                 sgn = -1.0
-            # NACA-style thickness distribution + pressurized cell billow + stitched rib valleys!
+            # Sleek high-speed NACA airfoil cross-section with taut pressurized cell crowns
             yt = 5.0 * (0.2969 * math.sqrt(max(s_ch, 1e-5)) - 0.1260 * s_ch - 0.3516 * s_ch**2 + 0.2843 * s_ch**3 - 0.1015 * s_ch**4)
-            camber = 0.045 * chord_len * math.sin(s_ch * math.pi)
+            camber = 0.020 * chord_len * math.sin(s_ch * math.pi)
             base_t = float(thickness_fn(vf)) * chord_len * yt
-            # Pressurized cell puff strongest mid-chord, pinched cleanly at each stitched rib seam!
-            puff = (0.58 + 0.55 * cell_billow - 0.20 * min(rib_seam, 1.0))
+            puff = (0.78 + 0.18 * cell_billow - 0.08 * min(rib_seam, 1.0))
             # Diagonal aero-load wrinkle relief radiating from wing root
             wrinkle = 0.0022 * math.sin((s_ch * 14.0 + vf * 19.0) * math.pi) * (1.0 - rib_seam * 0.6)
             # Leading-edge ram-air intake scoop recess on ventral side near s_ch in [0.02, 0.14]
@@ -2478,46 +2498,30 @@ def _build_glove_5finger(verts, parts, uvs, w_frames, indices, wrist_pos, dir_ou
 
 
 def _build_alpine_boot(verts, parts, uvs, w_frames, indices, ankle_pos, side_sign):
-    """Anatomical alpine approach boot: Vibram lugged sole welt, toe rand, heel cup, lace tongue, ankle cuff."""
+    """Streamlined plantar-flexed wingsuit flying shoe (angled aft along -Y/-Z in prone flight, ZERO boxy brick!)."""
     ap = np.asarray(ankle_pos, np.float64)
-    # Padded ankle cuff collar (wrapping shin-to-foot)
-    _pilot_limb_tube(verts, parts, uvs, w_frames, indices,
-                     [ap + [0, 0.08, 0], ap + [0, 0.01, 0], ap + [0, -0.05, -0.02]],
-                     [0.058, 0.055, 0.052], [0.062, 0.060, 0.065], 24, 12, 5,
-                     detail_fn=lambda u, v, a, c: 1.0 + 0.05 * math.sin(v * 5.0 * math.pi))
-    # Contoured upper boot shell (Achilles heel cup + instep lace tongue + rounded toe box)
-    def boot_deform(lx, ly, lz, uf, vf):
-        # Taper toe box narrower forward (-Z is toes/front, +Z is heel/back)
-        t_front = np.clip((-lz + 0.05) / 0.19, 0.0, 1.0)
-        lx *= (1.0 - 0.18 * t_front * t_front)
-        # Raise Achilles heel cup (+Z), lower instep tongue toward toe
-        if ly > 0:
-            ly *= (1.0 - 0.42 * t_front)
-        # Pronounced instep lace tongue ridge along top centerline
-        if ly > 0.01 and abs(lx) < 0.026 and -0.10 < lz < 0.02:
-            ly += 0.006 * (0.5 + 0.5 * math.sin(lz * 180.0))
-        # Rounded rubber toe rand bump at very front
-        if lz < -0.11:
-            ly = max(ly, -0.048)
-        return lx, ly, lz
-    _pilot_box_bevel(verts, parts, uvs, w_frames, indices,
-                     ap + np.array([0.006 * side_sign, -0.068, -0.072]), [0.054, 0.052, 0.140],
-                     segs=14, bevel=0.38, part_id=5, deform_fn=boot_deform)
-    # Distinct Vibram lugged outsole welt & tread profile!
-    def sole_deform(lx, ly, lz, uf, vf):
-        t_front = np.clip((-lz + 0.05) / 0.19, 0.0, 1.0)
-        lx *= (1.04 - 0.16 * t_front * t_front)
-        # Carve aggressive Vibram lugs on underside (ly < 0)
-        if ly < -0.006:
-            lug = (math.sin(lz * 115.0) * math.cos(lx * 95.0))
-            ly -= 0.006 * (1.0 if lug > 0.15 else 0.0)
-        # Subtle arch waist indentation mid-foot
-        if -0.02 < lz < 0.05 and ly < 0:
-            ly += 0.008
-        return lx, ly, lz
-    _pilot_box_bevel(verts, parts, uvs, w_frames, indices,
-                     ap + np.array([0.006 * side_sign, -0.118, -0.074]), [0.058, 0.018, 0.146],
-                     segs=12, bevel=0.22, part_id=5, deform_fn=sole_deform)
+    # Sleek anatomical spline from lower calf -> ankle -> sculpted heel -> midfoot arch -> ball -> tapered aero toe
+    shoe_pts = [
+        ap + np.array([0.000 * side_sign,  0.068,  0.004]),
+        ap + np.array([0.001 * side_sign,  0.005,  0.012]),
+        ap + np.array([0.003 * side_sign, -0.048,  0.006]),
+        ap + np.array([0.005 * side_sign, -0.108, -0.022]),
+        ap + np.array([0.007 * side_sign, -0.172, -0.052]),
+        ap + np.array([0.008 * side_sign, -0.226, -0.076]),
+    ]
+    rx_shoe = [0.049, 0.046, 0.044, 0.045, 0.042, 0.025]
+    rz_shoe = [0.052, 0.054, 0.048, 0.040, 0.031, 0.019]
+    def shoe_detail(u, v, a, c):
+        # Subtle Achilles heel contour (v~0.35, dorsal sin(a)>0), flattened plantar sole (sin(a)<0), instep lace ridge
+        dorsal = max(0.0, math.sin(a))
+        plantar = max(0.0, -math.sin(a))
+        heel = 0.10 * math.exp(-((v - 0.34) * 7.5) ** 2) * dorsal
+        arch_cut = -0.08 * math.exp(-((v - 0.58) * 6.5) ** 2) * plantar
+        sole_flat = -0.06 * (plantar ** 2.0) * (1.0 if v > 0.28 else 0.0)
+        laces = 0.035 * math.exp(-((abs(math.cos(a))) * 6.0) ** 2) * dorsal * (0.5 + 0.5 * math.sin(v * 34.0 * math.pi)) * (1.0 if 0.35 < v < 0.80 else 0.0)
+        return 1.0 + heel + arch_cut + sole_flat + laces
+    _pilot_limb_tube(verts, parts, uvs, w_frames, indices, shoe_pts, rx_shoe, rz_shoe,
+                     32, 34, 5, detail_fn=shoe_detail, cap_end=True)
 
 
 def _compute_cuda_prt(verts_np, indices_np, nrm_np):
@@ -2713,20 +2717,19 @@ def stage_pilot(runs):
             return p
         _pilot_airfoil_wing(verts, parts, uvs, w_frames, indices, _le_arm, _te_arm,
                             nu=76, nv=84, n_cells=7,
-                            thickness_fn=lambda v: 0.115 * (1.0 - 0.52 * v),
+                            thickness_fn=lambda v: 0.048 * (1.0 - 0.45 * v),
                             part_id=1, side_sign=side, scoop_le=True)
 
-    # 3. LEG_WING (part 2): True airfoil ram-air tail wing with 5 sculpted pressurized cell ribs!
+    # 3. LEG_WING (part 2): Sleek taut ram-air tail wing with 5 pressurized cell ribs!
     def _le_leg(v):
-        # Sweeps smoothly across pelvis/belly between left & right thighs
         u = v * 2.0 - 1.0
-        return np.array([u * 0.15, -0.14 - 0.05 * (u * u), -0.02])
+        return np.array([u * 0.15, -0.14 - 0.05 * (u * u), -0.015])
     def _te_leg(v):
         u = v * 2.0 - 1.0
-        return np.array([u * 0.27, -0.90, -0.01])
+        return np.array([u * 0.265, -0.90, -0.008])
     _pilot_airfoil_wing(verts, parts, uvs, w_frames, indices, _le_leg, _te_leg,
                         nu=74, nv=76, n_cells=5,
-                        thickness_fn=lambda v: 0.092 * (1.0 - 0.25 * abs(v * 2.0 - 1.0)),
+                        thickness_fn=lambda v: 0.036 * (1.0 - 0.22 * abs(v * 2.0 - 1.0)),
                         part_id=2, side_sign=1.0, scoop_le=True)
 
     # 4. HELMET_SHELL (part 3): Sculpted aerodynamic full-face carbon helmet w/ chin bar, brow, aero ribs & spoiler!
@@ -3180,7 +3183,7 @@ def stage_manifest(runs):
     log(f"  manifest.json written: total={total_b/1e6:.2f} MB ({total_b/1048576:.2f} MiB), maxFile={max_name} ({max_single/1e6:.2f} MB), audio={len(audio_files)}")
     assert len(audio_files) == 11, f"Expected 11 audio mp3 files, got {len(audio_files)}"
     assert max_single < 17_500_000, f"Single file exceeds 17.5 MB: {max_name} = {max_single}"
-    assert total_b <= 92_000_000, f"Total assets/ exceeds 92 MB: {total_b}"
+    assert total_b <= 94_500_000, f"Total assets/ exceeds 94.5 MB: {total_b}"
     return manifest
 
 

@@ -1,9 +1,9 @@
 {
   "layoutVersion": "wingrenderer-v2",
   "bin": "assets/pilot.bin",
-  "vertexCount": 57959,
-  "triangleCount": 112704,
-  "indexCount": 338112,
+  "vertexCount": 53929,
+  "triangleCount": 105088,
+  "indexCount": 315264,
   "boneCount": 22,
   "bones": [
     "root",
@@ -20999,69 +20999,69 @@
   "buffers": {
     "rest": {
       "byteOffset": 0,
-      "byteLength": 927344,
+      "byteLength": 862864,
       "dtype": "float32",
       "components": 4,
-      "count": 57959
+      "count": 53929
     },
     "skinMap": {
-      "byteOffset": 927344,
-      "byteLength": 1854688,
+      "byteOffset": 862864,
+      "byteLength": 1725728,
       "dtype": "float32",
       "components": 8,
-      "count": 57959
+      "count": 53929
     },
     "cageMap": {
-      "byteOffset": 2782032,
-      "byteLength": 1854688,
+      "byteOffset": 2588592,
+      "byteLength": 1725728,
       "dtype": "float32",
       "components": 8,
-      "count": 57959
+      "count": 53929
     },
     "psd": {
-      "byteOffset": 4636720,
-      "byteLength": 3709376,
+      "byteOffset": 4314320,
+      "byteLength": 3451456,
       "dtype": "float32",
       "components": 4,
-      "count": 231836
+      "count": 215716
     },
     "indices": {
-      "byteOffset": 8346096,
-      "byteLength": 1352448,
+      "byteOffset": 7765776,
+      "byteLength": 1261056,
       "dtype": "uint32",
       "components": 1,
-      "count": 338112
+      "count": 315264
     },
     "adjOff": {
-      "byteOffset": 9698544,
-      "byteLength": 231840,
+      "byteOffset": 9026832,
+      "byteLength": 215720,
       "dtype": "uint32",
       "components": 1,
-      "count": 57960
+      "count": 53930
     },
     "adj": {
-      "byteOffset": 9930384,
-      "byteLength": 2704896,
+      "byteOffset": 9242552,
+      "byteLength": 2522112,
       "dtype": "uint32",
       "components": 1,
-      "count": 676224
+      "count": 630528
     },
     "prtBasis": {
-      "byteOffset": 12635280,
-      "byteLength": 927344,
+      "byteOffset": 11764664,
+      "byteLength": 862864,
       "dtype": "float32",
       "components": 4,
-      "count": 57959
+      "count": 53929
     },
     "wrinkleFrame": {
-      "byteOffset": 13562624,
-      "byteLength": 927344,
+      "byteOffset": 12627528,
+      "byteLength": 862864,
       "dtype": "float32",
       "components": 4,
-      "count": 57959
+      "count": 53929
     }
   },
-  "totalBytes": 14489968,
+  "totalBytes": 13490392,
   "renderer": {
     "shader": "src/shaders/skin.wgsl",
     "rest": "xyz bind pose (+Y head, +X right, +Z back), w partId",
@@ -21071,5 +21071,5 @@
     "prtBasis": "N x vec4f (bentNormal.xyz, ao.w)",
     "wrinkleFrame": "N x vec4f (garmentU, garmentV, compressDirAngleRad, wrinkleSusceptibility)"
   },
-  "bakeSeconds": 8.39
+  "bakeSeconds": 8.08
 }
