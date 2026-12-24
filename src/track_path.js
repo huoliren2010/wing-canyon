@@ -1,0 +1,251 @@
+// Deterministic Norwegian Fjord & Storm Gorge geometry + analytical SDF (SI metres, Right-Handed Z-up: +X East, +Y North/Down-canyon, +Z Altitude above sea level Z=0).
+const { sin, cos, sqrt, hypot, max, min, abs, atan2, exp, PI } = Math;
+
+export const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+export const mix = (a, b, t) => a + (b - a) * t;
+export const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0 || 1e-6), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+export const RUN_CONFIGS = {
+  fjord: {
+    id: 'fjord',
+    title: 'Low-Sun Fjord',
+    subtitle: 'Lysefjord West Wall · Sunset 07.8°',
+    sunAzDeg: 236.0,
+    sunElDeg: 8.2,
+    sunE: [14.6, 9.7, 5.5],
+    cloudDeck: { zBase: 1950, zTop: 2150, density: 0.08 },
+    gustStrength: 1.0,
+    worldBin: 'assets/world_fjord.bin',
+    worldJson: 'assets/world_fjord.json',
+    probesJson: 'assets/probes_fjord.json'
+  },
+  storm: {
+    id: 'storm',
+    title: 'Cloud-Break Gorge',
+    subtitle: 'Trollveggen Gap · Clearing Squall',
+    sunAzDeg: 214.0,
+    sunElDeg: 13.8,
+    sunE: [12.4, 10.8, 8.9],
+    cloudDeck: { zBase: 610, zTop: 705, density: 0.88 },
+    gustStrength: 1.45,
+    worldBin: 'assets/world_storm.bin',
+    worldJson: 'assets/world_storm.json',
+    probesJson: 'assets/probes_storm.json'
+  }
+};
+
+// Deterministic hash & 2D value noise matching WGSL & Python baker identically
+export function h21(px, py) {
+  let qx = (px * 0.1031) % 1; if (qx < 0) qx += 1;
+  let qy = (py * 0.1030) % 1; if (qy < 0) qy += 1;
+  const d = qx * (qy + 33.33) + qy * (qx + 33.33);
+  let r = ((qx + d) * (qy + d)) % 1;
+  return r < 0 ? r + 1 : r;
+}
+
+export function vn2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  let fx = x - ix, fy = y - iy;
+  fx = fx * fx * (3 - 2 * fx);
+  fy = fy * fy * (3 - 2 * fy);
+  const a = h21(ix, iy), b = h21(ix + 1, iy);
+  const c = h21(ix, iy + 1), d = h21(ix + 1, iy + 1);
+  return mix(mix(a, b, fx), mix(c, d, fx), fy);
+}
+
+export function fb2(x, y) {
+  let s = 0, a = 0.5, px = x, py = y;
+  for (let i = 0; i < 4; i++) {
+    s += a * vn2(px, py);
+    const nx = px * 2.02 + 17.1, ny = py * 2.02 + 11.7;
+    px = nx; py = ny; a *= 0.5;
+  }
+  return s;
+}
+
+export function spineX(s) {
+  return 165 * sin(s * 0.00145) + 82 * sin(s * 0.0037 - 0.65) + 34 * sin(s * 0.0081 + 1.2);
+}
+
+export function spineDxDs(s) {
+  return 165 * 0.00145 * cos(s * 0.00145)
+       + 82 * 0.0037 * cos(s * 0.0037 - 0.65)
+       + 34 * 0.0081 * cos(s * 0.0081 + 1.2);
+}
+
+export function idealFlightZ(s) {
+  // Exit platform at 1465m (s=0), steep initial dive, sustained 3.0:1 proximity glide, flattening over fjord bay at 95m (s=4100)
+  const t = clamp(s / 4150, 0, 1.05);
+  const drop = 1370 * (0.86 * t + 0.14 * (1 - exp(-t * 4.5)) / (1 - exp(-4.5)));
+  const undulate = 22 * sin(s * 0.0029 + 0.4) - 16 * smoothstep(1700, 1920, s) * (1 - smoothstep(1920, 2180, s));
+  return max(78, 1465 - drop + undulate);
+}
+
+export function canyonFloorZ(s) {
+  // High rocky talus gorge floor dropping below ideal flight line by 28..75m, plunging into Z=0 fjord water past s=2350m
+  const zId = idealFlightZ(s);
+  const clearance = mix(32, 68, 0.5 + 0.5 * sin(s * 0.0043 - 0.8)) - 14 * exp(-((s - 1920) / 140) ** 2);
+  const seaDrop = 260 * smoothstep(2250, 2750, s);
+  return max(0, zId - clearance - seaDrop);
+}
+
+export function canyonHalfWidth(s) {
+  // Narrows through granite slots (34m half-width at Needle s=1920), opens wide into fjord bay (>260m past s=3100)
+  const base = mix(52, 78, 0.5 + 0.5 * cos(s * 0.0031));
+  const slot = -21 * exp(-((s - 980) / 190) ** 2) - 24 * exp(-((s - 1920) / 160) ** 2);
+  const fjordOpen = 240 * smoothstep(2700, 3700, s);
+  return max(26, base + slot + fjordOpen);
+}
+
+export function createTrack(runId = 'fjord') {
+  const cfg = RUN_CONFIGS[runId] || RUN_CONFIGS.fjord;
+  const az = (cfg.sunAzDeg * PI) / 180;
+  const el = (cfg.sunElDeg * PI) / 180;
+  const sunDir = [sin(az) * cos(el), cos(az) * cos(el), sin(el)];
+
+  const waterfalls = [
+    { s: 1120, side: -1, uOffset: -58, zTop: 1290, zBot: 995, radius: 18 },
+    { s: 2580, side: 1, uOffset: 76, zTop: 760, zBot: 15, radius: 24 }
+  ];
+  const arch = { s: 1920, zOffsetAboveFloor: 46, spanHalfU: 25, crownZThickness: 13, alongHalfS: 16 };
+  const seaStacks = [
+    [spineX(3320) - 74, 3320, 28, 92],
+    [spineX(3580) + 92, 3580, 35, 118],
+    [spineX(3860) - 115, 3860, 44, 134],
+    [spineX(4060) + 68, 4060, 22, 64]
+  ];
+
+  function spineAt(s) {
+    const cs = clamp(s, -80, 4600);
+    const x = spineX(cs);
+    const dx = spineDxDs(cs);
+    const invL = 1 / hypot(dx, 1);
+    const tx = dx * invL, ty = invL;
+    const rx = ty, ry = -tx; // Right vector (+u)
+    const zIdeal = idealFlightZ(cs);
+    const zFloor = canyonFloorZ(cs);
+    const halfWidth = canyonHalfWidth(cs);
+    const wallHLeft = mix(340, 520, vn2(cs * 0.002, 1.7)) * (1 - 0.55 * smoothstep(3400, 4400, cs));
+    const wallHRight = mix(360, 540, vn2(cs * 0.002, 8.3)) * (1 - 0.55 * smoothstep(3400, 4400, cs));
+    return { s: cs, x, y: cs, tx, ty, rx, ry, heading: atan2(tx, ty), zIdeal, zFloor, halfWidth, wallHLeft, wallHRight };
+  }
+
+  // Project world (x, y) onto track (s, u) where s ~ y refined by 2 Newton/tangent steps
+  function projectSU(x, y) {
+    let s = clamp(y, -60, 4550);
+    for (let i = 0; i < 2; i++) {
+      const sx = spineX(s), dx = spineDxDs(s);
+      const ds = ((x - sx) * dx + (y - s)) / (dx * dx + 1);
+      s = clamp(s + ds, -60, 4550);
+    }
+    const sp = spineAt(s);
+    const u = (x - sp.x) * sp.rx + (y - sp.y) * sp.ry;
+    return { s, u, sp };
+  }
+
+  function rawTerrainZ(x, y) {
+    const { s, u, sp } = projectSU(x, y);
+    // Launch cliff edge at s < 22m
+    if (s < 22 && abs(u) < 28) {
+      const plat = 1463.2 - max(0, s) * 0.12;
+      if (s < 18) return { z: plat, s, u, wallFactor: 0, matId: 0, wetness: 0 };
+    }
+    const au = abs(u);
+    const hw = sp.halfWidth;
+    const wallH = u < 0 ? sp.wallHLeft : sp.wallHRight;
+    // U-shaped glacial fjord gorge profile + stepped granite ledges + talus scree apron
+    const normU = au / hw;
+    const talus = sp.zFloor > 0.5 ? 14 * Math.pow(clamp(normU, 0, 1.15), 2.2) : 0;
+    const wallT = clamp((au - hw * 0.82) / (hw * 0.95), 0, 2.4);
+    const steep = wallH * (smoothstep(0, 1.05, wallT) * 0.82 + 0.18 * Math.min(wallT, 2.0));
+    const strata = (fb2(s * 0.014, u * 0.022) - 0.48) * (12 + 34 * smoothstep(0.2, 1.1, wallT));
+    const gullies = (vn2(s * 0.055 + 3.1, u * 0.04) - 0.5) * 9.5 * smoothstep(0.15, 0.9, wallT);
+    let z = sp.zFloor + talus + steep + strata + gullies;
+
+    // Sea stacks rising out of fjord water
+    if (sp.zFloor <= 0.5) {
+      for (const [kx, ky, kr, kh] of seaStacks) {
+        const d = hypot(x - kx, y - ky);
+        if (d < kr * 1.45) {
+          const st = kh * smoothstep(kr * 1.35, kr * 0.28, d) * (0.82 + 0.32 * fb2(x * 0.05, y * 0.05));
+          z = max(z, st);
+        }
+      }
+    }
+    if (sp.zFloor <= 0.05 && z < 0.05) z = 0;
+
+    const wallFactor = smoothstep(0.18, 0.85, wallT);
+    let wetness = 0;
+    for (const wf of waterfalls) {
+      const dw = hypot(s - wf.s, u - wf.uOffset);
+      wetness = max(wetness, smoothstep(wf.radius * 2.2, wf.radius * 0.5, dw));
+    }
+    // matId: 0 granite cliff, 1 scree/talus, 2 alpine tundra/moss, 3 snow patch, 4 fjord sea
+    let matId = z <= 0.02 && sp.zFloor <= 0.02 ? 4 : wallFactor > 0.45 ? 0 : z > 1180 && wallFactor < 0.32 ? 3 : talus > 4 ? 1 : 2;
+    return { z, s, u, wallFactor, matId, wetness };
+  }
+
+  function terrainHeightAndNormal(x, y) {
+    const e = 0.85;
+    const c = rawTerrainZ(x, y);
+    if (c.matId === 4 && c.z <= 0.01) {
+      return { ...c, z: 0, nx: 0, ny: 0, nz: 1 };
+    }
+    const zx = rawTerrainZ(x + e, y).z - rawTerrainZ(x - e, y).z;
+    const zy = rawTerrainZ(x, y + e).z - rawTerrainZ(x, y - e).z;
+    const inv = 1 / hypot(zx, zy, 2 * e);
+    return { ...c, nx: -zx * inv, ny: -zy * inv, nz: (2 * e) * inv };
+  }
+
+  // Natural granite arch spanning across canyon at arch.s = 1920m (fly UNDER or OVER it!)
+  function archSignedDistance(x, y, z) {
+    if (abs(y - arch.s) > 65) return 999;
+    const { s, u, sp } = projectSU(x, y);
+    const ds = abs(s - arch.s) - arch.alongHalfS;
+    if (ds > 35) return ds;
+    // Arch bridge deck sits at zCenter, curving down into left & right canyon walls
+    const span = arch.spanHalfU + 14;
+    const archCurveZ = sp.zFloor + arch.zOffsetAboveFloor - 0.018 * u * u;
+    const dz = abs(z - archCurveZ) - arch.crownZThickness * (0.75 + 0.35 * clamp((abs(u) / span) ** 2, 0, 1.5));
+    const du = abs(u) - (sp.halfWidth + 25);
+    const boxD = max(max(ds, dz), du);
+    return boxD;
+  }
+
+  function rockSignedDistance(x, y, z) {
+    const t = terrainHeightAndNormal(x, y);
+    const dTerr = (z - t.z) * t.nz;
+    const dArch = archSignedDistance(x, y, z);
+    if (dArch < dTerr) {
+      const e = 0.5;
+      const gx = archSignedDistance(x + e, y, z) - archSignedDistance(x - e, y, z);
+      const gy = archSignedDistance(x, y + e, z) - archSignedDistance(x, y - e, z);
+      const gz = archSignedDistance(x, y, z + e) - archSignedDistance(x, y, z - e);
+      const il = 1 / (hypot(gx, gy, gz) || 1);
+      return { dist: dArch, nx: gx * il, ny: gy * il, nz: gz * il, matId: 0, s: t.s, u: t.u, wetness: 0 };
+    }
+    return { dist: dTerr, nx: t.nx, ny: t.ny, nz: t.nz, matId: t.matId, s: t.s, u: t.u, wetness: t.wetness, floorZ: t.z };
+  }
+
+  return {
+    ...cfg,
+    length: 4200,
+    startS: 16,
+    deployS: 3860,
+    finishS: 4100,
+    sunDir,
+    waterfalls,
+    arch,
+    seaStacks,
+    rival: { name: 'Soren', targetTime: 72.0, headStartS: 14.0 },
+    spineAt,
+    projectSU,
+    rawTerrainZ,
+    terrainHeightAndNormal,
+    archSignedDistance,
+    rockSignedDistance
+  };
+}
