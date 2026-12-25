@@ -158,7 +158,7 @@
 ### LL-016 | 2026-12-25 | 双面针叶法线向相机翻转 (N = -N) 引发 2.6x 虚假塑料高光 & 6 面探针 N^2 轴向折痕
 - **影响范围**：Wing Canyon v4.0 -> v5.0 · src/shaders/world.wgsl (fsTree) + src/shaders/common.wgsl (softLight)
 - **故障现象**：1) 逆光仰视松林树冠背面时（s=1770m），背光松针表面泛出油亮发平的灰白塑料镜面高光；2) 近距观察 3K 碳纤头盔与翼装曲面时（s=620m），6 向环境光在法线过零轴面处存在一阶导数明暗折痕且背阴面偏暗
-- **根因层**：1) fsTree 中 if (dot(N, V) < 0.0) { N = -N; } 把背向叶片法线翻向相机后送入 sunSpec()，使视线逆光时 H=normalize(V+L) 与翻转法线对齐产生虚假前表面 GGX 反射；2) softLight() 使用 max(N,0)^2 求值 6 向环境立方体（Cycles 基准实测暗面误差达 61%）
+- **根因层**：1) fsTree 中 if (dot(N, V) < 0.0) { N = -N; } 把背向叶片法线翻向相机后送入 sunSpec()，使视线逆光时 H=normalize(V+L) 与翻转法线对齐产生虚假前表面 GGX 反射；2) softLight() 使用 max(N,0)^2 求值 6 向环境立方体（rallybench 12.7 万测试板基准实测暗面误差达 61%）
 - **为何漏审**：着色器数值合法无 NaN，仅在与 Blender 4.2 OptiX Cycles 路径追踪真值及 rallybench 植被光学对比时暴露物理能量失真
 - **治本修复**：1) 删除 N = -N 翻转，保持真实几何/法线贴图 N 计算正面 sunSpec（由 wSide = clamp(0.5 + 2.5*dot(N,V), 0, 1) 门控），双面漫反射与环境光按 wSide 平滑混合正反半球 E(+-S) 与 Cycles 标定金绿次表面透射，并接入 wcWiderRough 法线方差守恒粗糙度；2) softLight() 升级为 rallybench 无折痕半天球 wcAmbientCubeEval（n(n+1)/2 与 n(n-1)/2 双曲平滑过渡至 0.4*n^2，暗面误差 61% -> 27%）
 - **回归验证**：Shot 3 (s=1770m 拱桥逆光松林) 与 Shot 6 (s=620m 飞行员微距) 1080p 对比验收 + Blender 4.2 OptiX Cycles 真值标定报告
@@ -172,3 +172,12 @@
 - **治本修复**：1) 护目镜开窗全部改用 x^2 = pVis.x * pVis.x 的 C-infinity 偶次光滑曲线与高斯鼻翼弧线；2) 移除水滴人工黑边，改为 IOR=1.333 球冠广角放大折射 + 1.03x 通透增益 + 天空菲涅尔与太阳焦散亮边，微水珠降频为稀疏随机晶透水珠；3) vsPilot 在 cam=1 且非对手时剔除自身 part 3/4 外壳防穿模同时保留完整阴影投射
 - **回归验证**：v5_07_helmet_visor_1p_droplets.jpg (s=1005&cam=1 200m 瀑布第一人称 1080p 实机终审)
 - **禁止反模式**：屏幕空间光学玻璃水珠/雾滴严禁对折射背景做变暗乘积或人工灰黑描边，护目镜中心对称轮廓严禁使用含 |x| 一次项的非光滑函数
+
+### LL-018 | 2026-12-25 | 无头 Linux Chrome 缺 CJK 字体导致中文 HUD 豆腐块 & QA 探针读取未暴露字段静默返 -1
+- **影响范围**：Colab Ubuntu 24.04 WebGPU E2E 验收环境 + verify_fast_v5.py
+- **故障现象**：1) 1080p 截图顶部与左下中文 HUD 标签渲染为 □□□ 豆腐块（不影响用户 Mac/Windows 浏览器，但干扰视觉终审）；2) 验收报告中 waterfall_spray_state 返回 {fxCount: -1, lensWetness: -1}，未真正校验运行时粒子数
+- **根因层**：1) Colab 基础镜像未安装 Noto Sans CJK 字体包；2) window.wingCanyon 未导出 fx 引用，而探针脚本使用 ?? -1 容错 fallback 吞掉了断言
+- **为何漏审**：页面无 JS 报错、图像均值正常，若只看 JSON 返回值而不严校验 >= 0 且肉眼看截图会漏掉盲区
+- **治本修复**：1) 将 fonts-noto-cjk 安装固化进可复用脚本 scripts/setup_colab_xorg_webgpu.py，每次初始化自动补齐中文字体；2) 沉淀可复用脚本 scripts/cycles_truth_calib.py 与 docs/REUSABLE_WGSL_PATTERNS.md，禁止一次性验收探针用 ?? -1 静默吞掉缺失指标，必须在断言阶段强检 > 0
+- **回归验证**：python3 -m py_compile scripts/setup_colab_xorg_webgpu.py scripts/cycles_truth_calib.py && 后续 1080p 验收截图中文清晰渲染
+- **禁止反模式**：严禁在 QA 探针脚本中用 ?? -1 静默放行未暴露的运行时指标，也严禁在无中文字体的 Linux 容器里长期容忍豆腐块截图
