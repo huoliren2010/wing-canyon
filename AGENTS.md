@@ -11,6 +11,7 @@
 1. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — `v4.0` 六层扫描摄影测量渲染管线、`2048 B` `Frame` / Reverse-Z 冻结契约、L4 CUDA 水力侵蚀烘焙流水线、真 3D 硬件深度遮挡标门与模块权属地图。
 2. [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) — `LL-001 ~ LL-014+` 历史视觉伪影与工程故障复盘库（高空 `Z_FAR` 海平线硬边、`D_ggx` 掠射空心橙环、HDRI `RGBM` 日柱色环、截断坐标泥滩煎饼、天生桥 Voronoi 圆斑、`floor()` 砌砖网格、2D Canvas 穿透翅膀、WGSL 非均匀偏导数等）。
 3. [`docs/LOW_SUN_BENCHMARK.md`](docs/LOW_SUN_BENCHMARK.md) — 参考站 `low-sun` 五层实拍级技术底座拆解手册（用于评估真实感差距与孵化新项目）。
+4. [`docs/RALLYBENCH_BENCHMARK.md`](docs/RALLYBENCH_BENCHMARK.md) — 参考基准 2 `rallybench / Trollvei 84`（Blender Cycles 离线路径追踪真值拟合、双层舱体/护目镜运动模糊解耦、24 波瓣实时环境光传输、49.4 万全几何植被 5 级 LOD/Impostor 与无状态闭合解析粒子系统）。
 
 ---
 
