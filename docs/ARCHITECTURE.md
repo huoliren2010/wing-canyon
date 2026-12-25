@@ -2,7 +2,7 @@
 
 - **Repository**: `https://github.com/huoliren2010/wing-canyon` (`main` branch deploys directly to GitHub Pages)
 - **Live Preview URL**: `https://huoliren2010.github.io/wing-canyon/`
-- **Baseline Release**: `v4.0` (`0e970b3` — CUDA hydraulic-eroded fjords, 240 km seamless infinite ocean, 3D depth-occluded carbon-titanium gates, gnarled dark-bark Nordic pines, 3-sheet 3D waterfalls, alive pilot biomechanics, 360° free-look, Thermal Free-Flight, and breathing cinema HUD)
+- **Baseline Release**: `v5.0` (Cycles OptiX-calibrated two-sided pine transmittance & canyon bounce, variance-preserving mip roughness `wcWiderRough`, crease-free half-sky `wcAmbientCubeEval` probe shading, anti-flicker exposure + `cut()` frame-0 snap, optical-density 3-layer film grain & linear-HDR halation, motion-decoupled 1st-person 3K carbon helmet visor + contact-line hysteresis/coalescence droplets, and 240 Hz stateless closed-form `flyClosedForm` waterfall spray; built atop `v4.0` CUDA hydraulic-eroded fjords, 240 km seamless infinite ocean & 3D depth-occluded carbon-titanium gates)
 - **Stack**: Zero-bundler ES2022 modules + Native WebGPU + Hand-written WGSL + WebAudio + Offline PyTorch/CUDA L4 Asset Baker (`< 95 MiB` total `assets/`, `< 18 MB` max single file).
 
 ---
@@ -16,6 +16,7 @@
     `timeout 30 $COLAB exec --timeout 20 -s <session> || timeout 30 $COLAB --public-api exec --timeout 20 -s <session>`
   - Launch multi-minute bakes or E2E captures via detached `subprocess.Popen(..., start_new_session=True)` logging to `/content/*.log` and wait with `schedule` timers (never shell `sleep` loops).
   - Note on `$COLAB download`: requires `{remote_path} {local_path}` and wraps output in JSON `{"content": "...", "format": "base64"|"text"}` — always unwrap JSON when `raw[:1] == b"{"`.
+  - **Colab T4 (`1.32 CU/hr`) 60 FPS Hardware Chrome WebGPU Recipe (`LL-015`)**: Register `/usr/lib64-nvidia` in `/etc/ld.so.conf.d/nvidia-colab.conf` + `ldconfig`, start `Xorg :99` with `xserver-xorg-video-dummy` (`DummyScreen`) + `Inactive "NvidiaGPU"` (`ModulePath "/usr/lib64-nvidia/xorg/modules"`), point `/etc/vulkan/icd.d/nvidia_icd.json` to `/usr/lib64-nvidia/libGLX_nvidia.so.0`, export `DISPLAY=:99 __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia`, and pass `--disable-gpu-sandbox` to Chrome (`vendor: 'nvidia', arch: 'turing'`).
 - **Lightweight Doc/Config Updates (When No GPU Session Is Active)**:
   - `gh` CLI is authenticated as `huoliren2010` (`repo` scope); pure Markdown/script updates can be committed atomically via `gh api` Git Data trees without cloning 95 MB of binary assets locally.
 
@@ -37,7 +38,8 @@
    - `476..511`: `reserved[9]`:
      - `reserved[0]` = `(zNear=0.08, zFar=16000, reverseZ=1, skyRGBMRange=16)`
      - `reserved[1]` = `(pilotFarSunVis, rivalFarSunVis, seaGustBoost, birdCount)`
-     - `reserved[2]` = `(dayMix, giLift, 0, presetActiveFlag)`
+     - `reserved[2]` = `(dayMix, giLift, exposureGain, presetActiveFlag)`
+     - `reserved[3]` = `(exposureCutFlag, isHelmetCamFlag, airspeedNorm, camRollRad)`
 2. **Depth & Velocity Conventions**:
    - Main camera is **REVERSE-Z** (`depth32float` clears to `0.0`, compare `greater`, `1.0 = zNear 0.08 m`, `0.0 = sky / >= 16000 m`). Shadow maps (`shPilot`, `shNear`, `shWide`) are standard-Z ortho (`less`, `1 = lit`).
    - Velocity target (`rgba16float`): `xy` = UV motion (`currUV - prevUV`, y-down), `z` = `VEL_TAG` (`PILOT = 0.985`, `SPRAY = 0.97`, terrain/props `<= 0.94`), `w` = ambient share for SSAO modulation.

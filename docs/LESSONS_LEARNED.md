@@ -145,3 +145,30 @@
 - **治本修复**：1) 代码一律通过 `cat << 'PY' | $COLAB exec -s hot-gpu` 或 `$COLAB upload` 投递；2) 下载文件统一检查首字节 `raw[:1] == b"{"` 自动解包 JSON Base64；3) 所有 `$COLAB` 命令配 `|| $COLAB --public-api` 自动回退，超过 20 秒的烘焙/E2E 任务一律通过 `subprocess.Popen(..., start_new_session=True)` 后台守护执行并写 `/content/*.log`，配合 `schedule` 定时器非阻塞唤醒。
 - **回归验证**：`v4.0` 全流程多次重烘与 6×1080p 截图回传零丢包。
 - **禁止反模式**：严禁把长耗时云端烘焙直接塞进阻塞式前台 WebSocket 单次 `colab exec`，也严禁用本地 shell `sleep` 轮询代替 `schedule` 工具。
+
+### LL-015 | 2026-12-25 | Colab T4 无头容器 Chrome WebGPU 退回 CPU SwiftShader 与 Xorg PRIME 60FPS 硬件解锁配方
+- **影响范围**：Colab Ubuntu 24.04 + Tesla T4 (/usr/lib64-nvidia) · Chrome WebGPU E2E 验收链路
+- **故障现象**：1) 默认 --headless=new 下 Chrome Dawn 强制绑定 SwiftShader (2 核 CPU 跑 5 万实例 <0.5 FPS)；2) Xvfb 下配置 libEGL_nvidia.so.0 作为 Vulkan ICD 因缺少 VK_KHR_xcb_surface 报 rc=-11 崩溃，直接指 libGLX_nvidia.so.0 又因无 NVIDIA GLX X11 扩展报 vkCreateInstance 失败；3) GPUAdapter.info 直接 JSON 序列化返回空对象 {}
+- **根因层**：Linux 容器显示栈与 Chrome GPU 沙箱耦合：Colab 将驱动挂载在 /usr/lib64-nvidia（未入 ldconfig），且 Tesla T4 无物理显示头拒绝 NoScanout UseDisplayDevice=none；同时 GPUAdapterInfo 属性属于 WebIDL 原型 getter 而非可枚举自有属性
+- **为何漏审**：先前在 12 核 L4 上跑 Xvfb Lavapipe 软光栅耗时可接受而掩盖了未命中硬件 GPU 的事实，切到 2 核 T4 后帧耗时立刻暴露
+- **治本修复**：1) 将 /usr/lib64-nvidia 写入 /etc/ld.so.conf.d/nvidia-colab.conf 并执行 ldconfig；2) 安装 xserver-xorg-core + xserver-xorg-video-dummy，配置 DummyScreen + Inactive NvidiaGPU (ModulePath 指向 /usr/lib64-nvidia/xorg/modules 加载 libglxserver_nvidia.so) 拉起 Xorg :99 并导出 __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia；3) 将 /etc/vulkan/icd.d/nvidia_icd.json 指向 /usr/lib64-nvidia/libGLX_nvidia.so.0（激活全部 23 项含 VK_KHR_xcb_surface 扩展）并传 --disable-gpu-sandbox；4) 显式读取 a.info.vendor / a.info.architecture 验证命中 {vendor:'nvidia', arch:'turing'}
+- **回归验证**：XORG_99_CHROME_WEBGPU_ADAPTER 实测返回 {vendor:'nvidia', arch:'turing', maxTex:16384}，7 张 1080p 30 帧收敛截图总耗时 <18 秒
+- **禁止反模式**：严禁在 2 核 Colab T4 容器上用 --headless=new SwiftShader 跑重度 1080p WebGPU 采样，也严禁直接 return adapter.info 而不显式解构 WebIDL getter
+
+### LL-016 | 2026-12-25 | 双面针叶法线向相机翻转 (N = -N) 引发 2.6x 虚假塑料高光 & 6 面探针 N^2 轴向折痕
+- **影响范围**：Wing Canyon v4.0 -> v5.0 · src/shaders/world.wgsl (fsTree) + src/shaders/common.wgsl (softLight)
+- **故障现象**：1) 逆光仰视松林树冠背面时（s=1770m），背光松针表面泛出油亮发平的灰白塑料镜面高光；2) 近距观察 3K 碳纤头盔与翼装曲面时（s=620m），6 向环境光在法线过零轴面处存在一阶导数明暗折痕且背阴面偏暗
+- **根因层**：1) fsTree 中 if (dot(N, V) < 0.0) { N = -N; } 把背向叶片法线翻向相机后送入 sunSpec()，使视线逆光时 H=normalize(V+L) 与翻转法线对齐产生虚假前表面 GGX 反射；2) softLight() 使用 max(N,0)^2 求值 6 向环境立方体（Cycles 基准实测暗面误差达 61%）
+- **为何漏审**：着色器数值合法无 NaN，仅在与 Blender 4.2 OptiX Cycles 路径追踪真值及 rallybench 植被光学对比时暴露物理能量失真
+- **治本修复**：1) 删除 N = -N 翻转，保持真实几何/法线贴图 N 计算正面 sunSpec（由 wSide = clamp(0.5 + 2.5*dot(N,V), 0, 1) 门控），双面漫反射与环境光按 wSide 平滑混合正反半球 E(+-S) 与 Cycles 标定金绿次表面透射，并接入 wcWiderRough 法线方差守恒粗糙度；2) softLight() 升级为 rallybench 无折痕半天球 wcAmbientCubeEval（n(n+1)/2 与 n(n-1)/2 双曲平滑过渡至 0.4*n^2，暗面误差 61% -> 27%）
+- **回归验证**：Shot 3 (s=1770m 拱桥逆光松林) 与 Shot 6 (s=620m 飞行员微距) 1080p 对比验收 + Blender 4.2 OptiX Cycles 真值标定报告
+- **禁止反模式**：写实双面树叶/草叶着色器严禁在计算 GGX 镜面高光前把法线翻转朝向相机 (N = -N)
+
+### LL-017 | 2026-12-25 | 第一人称护目镜边框 |x| 尖角折点与规则网格微水雾变成灰黑胡椒噪点
+- **影响范围**：Wing Canyon v5.0 · src/shaders/post.wgsl (comp) + src/shaders/pilot.wgsl (vsPilot)
+- **故障现象**：初版第一人称头盔视角（cam=1）下，底部鼻梁/下巴碳纤边框中心 x=0 处出现生硬 V 字折角，且穿过瀑布水雾时护目镜两侧密集网格微水珠呈灰黑色胡椒麻点，水滴拖尾带深灰描边
+- **根因层**：1) 边框 SDF 使用了含绝对值 ax = abs(pVis.x) 的一阶项，在 x=0 处一阶导数不连续；2) 微水雾对折射采样乘了 0.96 压暗系数且网格密度过高（cellScale=74），大水滴 rim 乘了 (1 - 0.34*rim) 人工黑边
+- **为何漏审**：全部 5 项自动化门禁与亮度均值（mean=0.552）均合格，唯有 1920x1080 实机截图肉眼逐帧终审能抓出美学破绽
+- **治本修复**：1) 护目镜开窗全部改用 x^2 = pVis.x * pVis.x 的 C-infinity 偶次光滑曲线与高斯鼻翼弧线；2) 移除水滴人工黑边，改为 IOR=1.333 球冠广角放大折射 + 1.03x 通透增益 + 天空菲涅尔与太阳焦散亮边，微水珠降频为稀疏随机晶透水珠；3) vsPilot 在 cam=1 且非对手时剔除自身 part 3/4 外壳防穿模同时保留完整阴影投射
+- **回归验证**：v5_07_helmet_visor_1p_droplets.jpg (s=1005&cam=1 200m 瀑布第一人称 1080p 实机终审)
+- **禁止反模式**：屏幕空间光学玻璃水珠/雾滴严禁对折射背景做变暗乘积或人工灰黑描边，护目镜中心对称轮廓严禁使用含 |x| 一次项的非光滑函数

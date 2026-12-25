@@ -95,7 +95,21 @@ export class PostPipeline {
     this.particleBuffer = null; this.particleCount = 0; this._ownBuffer = null;
     this._cache = new Map();
     this._historyClear = true;
+    this._cutFrames = 2;
     this.hdrFormat = HDR;
+  }
+
+  cut() {
+    this._historyClear = true;
+    this._cutFrames = 2;
+  }
+
+  consumeCutFlag() {
+    if (this._cutFrames > 0) {
+      this._cutFrames--;
+      return 1;
+    }
+    return 0;
   }
 
   // ------------------------------------------------------------------ init

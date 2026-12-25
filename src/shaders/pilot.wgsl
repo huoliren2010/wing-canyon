@@ -118,7 +118,7 @@ fn vsPilot(v: PIn) -> POut {
 
   var o: POut;
   o.pos = F.vp * wp;
-  if (wcHiddenPart(v.rest.w)) { o.pos = vec4f(0.0, 0.0, -2.0, 1.0); }
+  if (wcHiddenPart(v.rest.w) || (!wcIsRival() && F.reserved[3].y > 0.5 && (partU == 3u || partU == 4u))) { o.pos = vec4f(0.0, 0.0, -2.0, 1.0); }
   o.P = wp.xyz;
   o.N = N;
   o.T = normalize(m3 * vec3f(1.0, 0.0, 0.0));

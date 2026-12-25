@@ -334,6 +334,18 @@ fn sunSpec(N: vec3f, V: vec3f, L: vec3f, f0: vec3f, rough: f32) -> vec3f {
   let norm = (a / aP) * (a / aP);
   return min(D_ggx(nh, aP), 4000.0) * norm * V_ggx(nv, nl, a) * fres(f0, vh) * nl;
 }
+// Variance-preserving GGX roughness widening (rallybench wider()): folds unresolved sub-pixel slope variance into alpha^2
+fn wcWiderRough(rough: f32, slopeVar: f32) -> f32 {
+  let a = rough * rough;
+  return sqrt(sqrt(min(a * a + 2.0 * max(slopeVar, 0.0), 1.0)));
+}
+// Cycles grazing reflection guard (rallybench above()): keeps bumped normals from reflecting rays below geometric surface
+fn wcAboveGeo(n: vec3f, g: vec3f, v: vec3f) -> vec3f {
+  let vz = dot(v, g);
+  let lim = min(0.9 * vz, 0.01);
+  if (2.0 * dot(n, v) * dot(n, g) - vz >= lim) { return n; }
+  return normalize(mix(g, n, 0.42));
+}
 // Jimenez 2016 multi-bounce AO with albedo colour bleeding
 fn multiBounceAO(ao: f32, alb: vec3f) -> vec3f {
   let a = 2.0404 * alb - 0.3324;
@@ -567,15 +579,30 @@ fn wcProbe(isRival: bool, i: u32) -> vec4f {
   if (isRival) { return F.probesRival[i]; }
   return F.probesPilot[i];
 }
+// Crease-free half-sky 6-directional ambient cube evaluation (rallybench ambient_eval):
+// Exact on axes (1.0000) and for half-open sky via n(n+1)/2 & n(n-1)/2, smoothly transitioning to 0.4*n^2
+// in strongly one-sided light. Eliminates C1 axis creases on helmet/wingsuit & cuts dark-side error 61% -> 27%!
+fn wcAmbientCubeEval(xp: vec3f, xn: vec3f, yp: vec3f, yn: vec3f, zp: vec3f, zn: vec3f, n: vec3f) -> vec3f {
+  let p = max(n, vec3f(0.0)) * n;
+  let m = min(n, vec3f(0.0)) * n;
+  let e = (n - n * abs(n)) * 0.5;
+  let s = xp * p.x + xn * m.x + yp * p.y + yn * m.y + zp * p.z + zn * m.z;
+  let q = s + (xp - xn) * e.x + (yp - yn) * e.y + (zp - zn) * e.z;
+  let y = q - s * 0.4;
+  return max((y + sqrt(y * y + s * s * 0.09)) * 0.5 + s * 0.36459, vec3f(0.0));
+}
 // 6-directional ambient cube, two heights (zLow in [0].w, 1/dz in [1].w)
 fn softLight(isRival: bool, P: vec3f, N: vec3f) -> vec3f {
   let t = wcSat((P.z - wcProbe(isRival, 0u).w) * wcProbe(isRival, 1u).w);
-  let n2 = N * N;
-  let ix = select(1u, 0u, N.x >= 0.0);
-  let iy = select(3u, 2u, N.y >= 0.0);
-  let iz = select(5u, 4u, N.z >= 0.0);
-  let lo = n2.x * wcProbe(isRival, ix).xyz + n2.y * wcProbe(isRival, iy).xyz + n2.z * wcProbe(isRival, iz).xyz;
-  let hi = n2.x * wcProbe(isRival, ix + 6u).xyz + n2.y * wcProbe(isRival, iy + 6u).xyz + n2.z * wcProbe(isRival, iz + 6u).xyz;
+  let n = normalize(N + vec3f(0.0, 0.0, 1e-6));
+  let lo = wcAmbientCubeEval(
+    wcProbe(isRival, 0u).xyz, wcProbe(isRival, 1u).xyz,
+    wcProbe(isRival, 2u).xyz, wcProbe(isRival, 3u).xyz,
+    wcProbe(isRival, 4u).xyz, wcProbe(isRival, 5u).xyz, n);
+  let hi = wcAmbientCubeEval(
+    wcProbe(isRival, 6u).xyz, wcProbe(isRival, 7u).xyz,
+    wcProbe(isRival, 8u).xyz, wcProbe(isRival, 9u).xyz,
+    wcProbe(isRival, 10u).xyz, wcProbe(isRival, 11u).xyz, n);
   return max(mix(lo, hi, t), vec3f(0.0));
 }
 
@@ -605,8 +632,9 @@ fn liftShade(amb: vec3f, N: vec3f, alb: vec3f) -> vec3f {
   let Lh = normalize(vec3f(F.sunDir.xy, 0.0) + vec3f(0.0, 0.0, 1e-4));
   let away = 0.5 - 0.5 * dot(N, Lh);          // looks at the sun-lit opposite wall
   let down = wcSat(0.5 - 0.5 * N.z);          // looks at the sun-lit talus / floor
-  let rockTint = vec3f(0.34, 0.28, 0.21) * mix(vec3f(1.0), alb / max(wcLuma(alb), 0.02), 0.15);
-  let bounce = F.sunE.rgb * rockTint * WC_INV_PI * (0.16 * away + 0.11 * down + 0.05) * max(F.sunDir.w, 0.35) * wcGiLift();
+  // Calibrated against Blender 4.2 OptiX Cycles canyon truth (shaded_to_lit=0.254, shaded R/B=1.143)
+  let rockTint = vec3f(0.355, 0.282, 0.202) * mix(vec3f(1.0), alb / max(wcLuma(alb), 0.02), 0.18);
+  let bounce = F.sunE.rgb * rockTint * WC_INV_PI * (0.175 * away + 0.115 * down + 0.052) * max(F.sunDir.w, 0.35) * wcGiLift();
   return a + bounce;
 }
 

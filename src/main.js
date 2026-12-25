@@ -610,7 +610,7 @@ async function boot() {
 
   const hud = new HudTelemetry($('wc-hud-root') || document.body, {
     onRunSelect: (id) => switchRun(id),
-    onCamera: (m) => { if (!director) { controls?.setCamMode?.(m, false); sim.setCamMode(m); cinema.reset(); syncHudSettings(); } },
+    onCamera: (m) => { if (!director) { controls?.setCamMode?.(m, false); sim.setCamMode(m); cinema.reset(); renderer.post?.cut?.(); syncHudSettings(); } },
     onDebugMode: (m) => setDebugMode(m),
     onCopyCapsule: () => copyCapsule(),
     onDirector: () => toggleDirector(),
@@ -737,6 +737,7 @@ async function boot() {
     ghost = progress.ghost(track);
     fx.reset();
     cinema.reset();
+    renderer.post?.cut?.();
     sound.setTrack?.(track);
     finishedHandled = false; crashShown = false; seenBonus = 0; autoLoopTimer = 0;
     view = sim.view();
@@ -799,6 +800,7 @@ async function boot() {
     const useAuto = typeof forceAutopilot === 'boolean' ? forceAutopilot : true;
     view = sim.reset({ camMode: sim.mode, autopilot: useAuto, thermal: settings.thermal });
     scorer.reset(); challenges.reset(); ghostRec.reset(); fx.reset(); cinema.reset();
+    renderer.post?.cut?.();
     freeLook.recenter(true);
     ghost = progress.ghost(track);
     finishedHandled = false; crashShown = false; seenBonus = 0;
@@ -915,7 +917,7 @@ async function boot() {
 
     const input = controls.sample(realDt);
     for (const a of controls.consumeActions()) {
-      if (a.type === 'camera') { if (director) controls.setCamMode?.(sim.mode, false); else { sim.setCamMode(a.value); cinema.reset(); syncHudSettings(); } }
+      if (a.type === 'camera') { if (director) controls.setCamMode?.(sim.mode, false); else { sim.setCamMode(a.value); cinema.reset(); renderer.post?.cut?.(); syncHudSettings(); } }
       else if (a.type === 'record') { const on = clip.toggle(runId); hud.toast(on ? 'Recording clip' : 'Clip saved', on ? 'V/R to stop' : clip.extension.toUpperCase(), 1400); }
       else if (a.type === 'mute') { settings.muted = sound.toggleMute?.() ?? false; saveSettings(); syncHudSettings(); }
       else if (a.type === 'restart') { restart(); if (menuPaused) setMenuPaused(false); }
@@ -990,6 +992,7 @@ async function boot() {
       exposureGain: (LIGHTING_PRESETS[settings.lightingPreset]?.gain ?? 1.14) * settings.brightness,
       lighting: LIGHTING_PRESETS[settings.lightingPreset] || LIGHTING_PRESETS.day,
       shutterScale: shutter, lensWetness: fxPack.lensWetness ?? 0,
+      camMode: director ? 0 : sim.mode,
       drs: debugMode === 4 ? 0.5 : (offscreenMode ? 1 : drs),
       gates: director ? null : challenges.packGpuGates(view, cam.pos, view.t),
     };

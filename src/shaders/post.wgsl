@@ -448,9 +448,19 @@ fn skyAt(uv: vec2f, dims: vec2i, ab: vec2f) -> f32 {
     openC = openC / 64.0;
   }
 
+  // P0-3: Instant exposure snap on camera/run/sJump cuts (F.reserved[3].x) or cold frame 0
+  if (F.reserved[3].x > 0.5 || F.time.w < 1.5 || prev.a < 0.5) {
+    return vec4f(logL, openD, openC, 1.0);
+  }
   let dt = clamp(F.time.y, 0.0, 0.1);
-  let up = logL > prev.r;                                   // scene got brighter -> exposure falls quickly
-  let kL = 1.0 - exp(-dt / select(1.4, 0.45, up));
+  let deltaL = abs(logL - prev.r);
+  // Dual-band shadow-flicker filter (rallybench light.wgsl): >2 Hz tree/arch shadow flicker (<0.18 log-luma)
+  // uses slow 3.4s time constant (<0.04 stop jitter), while genuine gorge-to-bay shifts open/close smoothly.
+  let macroShift = smoothstep(0.14, 0.46, deltaL);
+  let up = logL > prev.r;
+  let tauMacro = select(1.30, 0.52, up);
+  let tau = mix(3.40, tauMacro, macroShift);
+  let kL = 1.0 - exp(-dt / tau);
   let kS = 1.0 - exp(-dt / 0.05);
   return vec4f(mix(prev.r, logL, kL), mix(prev.g, openD, kS), mix(prev.b, openC, kS), 1.0);
 }
@@ -644,34 +654,70 @@ fn pc(uv: vec2f, bm: f32) -> vec3f {
     }
   }
 
-  // --- 8 dynamic condensation droplets (refract + sun rim-glints)
+  // --- P1-5: Motion-decoupled contact-line hysteresis droplets & sparse crystal spray beads
+  //     Refracts tSrc AFTER TAA + 180-deg motion blur so visor drops stay tack-sharp over rushing canyon walls!
+  let isHelmetCam = F.reserved[3].y > 0.5;
   let sunAspDir = normalize((ss.xy - uv) * vec2f(asp, 1.0) + vec2f(1e-4));
+  let warmSun = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
+  let dropLightAmt = 0.24 + 1.75 * nearS * sunFront * sunLit;
   for (var i = 0; i < 8; i = i + 1) {
     let dr = F.lensDrops[i];
     if (dr.z <= 1e-4) { continue; }
     let rel = (uv - dr.xy) * vec2f(asp, 1.0);
-    let outDir = normalize((dr.xy - vec2f(0.5)) * vec2f(asp, 1.0) + vec2f(1e-4));
-    let tail = -outDir * dr.w * dr.z * 5.0;                 // streak trails back toward the centre
+    let outDir = normalize((dr.xy - vec2f(0.5, 0.46)) * vec2f(asp, 1.0) + vec2f(1e-4));
+    let tail = -outDir * dr.w * dr.z * 2.35;
     let tl2 = max(dot(tail, tail), 1e-8);
     let hh = clamp(dot(rel, tail) / tl2, 0.0, 1.0);
-    let radHere = dr.z * (1.0 - 0.45 * hh);
+    let radHere = dr.z * (1.0 - 0.56 * hh);
     let q = rel - tail * hh;
-    let rr = length(q) / radHere;
+    let rr = length(q) / max(radHere, 1e-5);
     if (rr < 1.0) {
-      let mask = smoothstep(1.0, 0.86, rr);
-      let n2 = q / radHere;
-      let uvRef = dr.xy - ((uv - dr.xy) * 0.7);              // inverted, magnified image
-      var refr = hdrAt(uvRef, bm) * expo;
-      refr = mix(refr, col, 0.12);
-      var dc = mix(col, refr, mask * 0.92);
-      let rim = smoothstep(0.72, 0.97, rr);
-      dc = dc * (1.0 - 0.38 * rim * mask);
-      let lightAmt = 0.12 + 1.6 * nearS * sunFront * sunLit;
-      let glint = pow(clamp(dot(n2, sunAspDir), 0.0, 1.0), 6.0) * smoothstep(0.55, 0.95, rr);
-      let caustic = pow(clamp(-dot(n2, sunAspDir), 0.0, 1.0), 4.0) * smoothstep(0.30, 0.80, rr);
-      let warm = F.sunE.rgb / max(luma(F.sunE.rgb), 1e-3);
-      dc = dc + warm * (glint * 2.2 + caustic * 0.9) * lightAmt * mask;
+      let mask = smoothstep(1.0, 0.80, rr) * mix(1.0, 0.42, hh);
+      let n2 = q / max(radHere, 1e-5);
+      // Pure crystal water meniscus IOR=1.333 wide-angle refraction (ZERO muddy grey border!)
+      let nz = sqrt(max(1.0 - rr * rr * 0.90, 0.06));
+      let refrOff = (n2 / (0.38 + 0.82 * nz)) * radHere * vec2f(1.0 / asp, 1.0) * 1.45;
+      let uvRef = clamp(uv - refrOff, vec2f(0.002), vec2f(0.998));
+      var refr = hdrAt(uvRef, bm * 0.5) * expo * 1.03;
+      var dc = mix(col, refr, mask * 0.90);
+      let fresDrop = 0.02 + 0.98 * pow(1.0 - nz, 4.5);
+      let rim = smoothstep(0.76, 0.98, rr);
+      dc = dc * (1.0 - 0.07 * rim * mask) + mix(vec3f(0.22, 0.34, 0.52), warmSun * 0.65, sunFront * 0.5) * fresDrop * mask * 0.48;
+      let glint = pow(clamp(dot(n2, sunAspDir), 0.0, 1.0), 8.0) * smoothstep(0.52, 0.97, rr);
+      let caustic = pow(clamp(-dot(n2, sunAspDir), 0.0, 1.0), 4.0) * smoothstep(0.26, 0.84, rr);
+      dc = dc + warmSun * (glint * 2.4 + caustic * 0.85) * dropLightAmt * mask;
       col = dc;
+    }
+  }
+
+  // Sparse, crystal-clear jittered waterfall spray micro-beads (NEVER a dark pepper grid!)
+  if (wet > 0.10) {
+    let periph = smoothstep(0.30, 0.92, length((uv - vec2f(0.5, 0.48)) * vec2f(asp * 0.70, 1.0)));
+    let mistProb = clamp(periph * wet * 0.16, 0.0, 0.12);
+    if (mistProb > 0.004) {
+      let cellScale = select(26.0, 32.0, isHelmetCam);
+      let pCell = uv * vec2f(asp, 1.0) * cellScale;
+      let cid = floor(pCell);
+      let fCell = fract(pCell) - vec2f(0.5);
+      let h1 = fract(sin(dot(cid, vec2f(127.1, 311.7))) * 43758.5453);
+      let h2 = fract(sin(dot(cid, vec2f(269.5, 183.3))) * 43758.5453);
+      if (h1 < mistProb) {
+        let ctr = (vec2f(h2, fract(h1 * 17.3)) - vec2f(0.5)) * 0.56;
+        let dq = fCell - ctr;
+        let radB = 0.09 + 0.13 * fract(h2 * 31.7);
+        let rb = length(dq) / radB;
+        if (rb < 1.0) {
+          let bMask = smoothstep(1.0, 0.65, rb) * 0.82;
+          let bn = dq / radB;
+          let bnz = sqrt(max(1.0 - rb * rb * 0.88, 0.08));
+          let uvB = clamp(uv - (bn / (0.4 + 0.8 * bnz)) * 0.0085 * vec2f(1.0 / asp, 1.0), vec2f(0.002), vec2f(0.998));
+          let bRefr = hdrAt(uvB, bm * 0.5) * expo * 1.04;
+          let bFres = pow(1.0 - bnz, 4.0) * 0.35;
+          let bGlint = pow(clamp(dot(bn, sunAspDir), 0.0, 1.0), 6.0) * smoothstep(0.48, 0.96, rb);
+          let beadCol = bRefr + vec3f(0.20, 0.30, 0.46) * bFres + warmSun * bGlint * dropLightAmt * 1.15;
+          col = mix(col, beadCol, bMask);
+        }
+      }
     }
   }
 
@@ -707,17 +753,77 @@ fn pc(uv: vec2f, bm: f32) -> vec3f {
     col = col * pow(min(mix(col, lc, 0.5) / 0.28, vec3f(1.0)), vec3f(0.075));
   }
 
-  // --- ACES + peak recovery + pure Nordic sky-blue chroma balance + luminance-weighted grain + exact IEC sRGB
+  // --- P0-4a: Linear-HDR Film Emulsion Halation (red-orange backscatter on high-contrast backlit edges, cobalt-sky protected!)
+  let bloomHdr = textureSampleLevel(tBloom, sampL, uvG, 0.0).rgb * expo;
+  let halExcess = max(bloomHdr - col * 0.84, vec3f(0.0));
+  let halGate = (1.0 - skyM * 0.90) * smoothstep(0.18, 1.35, luma(bloomHdr));
+  col = col + halExcess * vec3f(0.115, 0.030, 0.005) * halGate;
+
+  // --- P1-5b: First-Person Full-Face Carbon Wingsuit Helmet Visor Layer (camMode === 1 / Key 2 ONLY; 0% clutter in 3P!)
+  //     Rendered AFTER TAA & 180-deg shutter blur -> tack-sharp 3K carbon twill rim & curved polycarbonate visor Fresnel!
+  var helmetMask = 0.0;
+  var helmetRgb = vec3f(0.0);
+  if (isHelmetCam) {
+    let pVis = vec2f((uv.x - 0.5) * 2.0, (uv.y - 0.5) * 2.0);
+    let ax = abs(pVis.x);
+    // Curved polycarbonate visor Fresnel reflection near peripheral curvature (>90% unobstructed panoramic FOV!)
+    let visorCurve = clamp(length(pVis * vec2f(0.76, 0.88)), 0.0, 1.45);
+    let visorFres = 0.018 + 0.095 * pow(clamp(visorCurve * 0.72, 0.0, 1.0), 3.6);
+    let visorSkyTint = mix(vec3f(0.14, 0.25, 0.46), warmSun * 0.42, sunFront * 0.55);
+    col = col * mix(vec3f(1.0), vec3f(0.985, 0.992, 1.0), 0.5) + visorSkyTint * visorFres * (0.25 + 0.55 * sunLit);
+
+    // Smooth C-infinity panoramic skydiving helmet aperture (Cookie G4 style — zero |x| V-kink at x=0!)
+    let x2 = pVis.x * pVis.x;
+    let y2 = pVis.y * pVis.y;
+    let topArch = -0.928 + 0.056 * x2 + 0.018 * x2 * x2;
+    let botChin = 0.932 - 0.036 * exp(-x2 * 4.2) - 0.062 * x2 * x2;
+    let sideRim = 0.974 - 0.038 * y2;
+    let cornerRound = 0.022 * smoothstep(0.68, 0.98, ax) * smoothstep(0.64, 0.95, abs(pVis.y));
+    let dTop = topArch + cornerRound - pVis.y;
+    let dBot = pVis.y - (botChin - cornerRound);
+    let dSide = ax - (sideRim - cornerRound);
+    let dRim = max(max(dTop, dBot), dSide);
+
+    // Rubber weather gasket (inner 1.1% lip) -> 3K carbon-fiber bevel shell
+    let visorShadow = smoothstep(-0.045, 0.0, dRim);
+    col = col * (1.0 - 0.36 * visorShadow);
+    if (dRim > -0.008) {
+      helmetMask = smoothstep(-0.008, 0.006, dRim);
+      let gasket = 1.0 - smoothstep(0.004, 0.022, dRim);
+      // Procedural 3K diagonal 2x2 carbon-twill weave + sun directional bevel specular
+      let wUv = in.pos.xy * 0.32;
+      let twX = floor(wUv.x) % 4.0;
+      let twY = floor(wUv.y) % 4.0;
+      let twill = select(0.65, 1.25, ((twX + twY) % 4.0) < 2.0);
+      let bevelN = normalize(vec3f(-pVis.x * 0.65, select(0.75, -0.82, dBot > dTop), 0.52));
+      let sunLocal = vec3f(dot(F.sunDir.xyz, F.camRight.xyz), -dot(F.sunDir.xyz, F.camUp.xyz), dot(F.sunDir.xyz, F.camFwd.xyz));
+      let bevSpec = pow(clamp(dot(bevelN, normalize(sunLocal + vec3f(0.0, 0.0, 1.0))), 0.0, 1.0), 22.0);
+      let ambRim = (0.018 + 0.012 * twill) * vec3f(0.86, 0.92, 1.04);
+      let carbonCol = ambRim + warmSun * bevSpec * (0.045 + 0.14 * sunLit) * (1.0 - gasket * 0.75);
+      let gasketCol = vec3f(0.010, 0.011, 0.013) + warmSun * bevSpec * 0.018;
+      helmetRgb = mix(carbonCol, gasketCol, gasket);
+    }
+  }
+
+  // --- P0-4b: Optical-Density Film Grain (3-layer dye-coupled silver halide in pre-OETF density space) + ACES + IEC sRGB
   var mapped = toneMap(col * 1.06);
   let ym = luma(mapped);
   let co = clamp((mapped.b - mapped.r) / (mapped.b + 0.001), 0.0, 1.0);
   let wb = (skyM + 0.35 * (1.0 - skyM) * farW) * smoothstep(0.03, 0.24, co);
   mapped = max(vec3f(ym) + (mapped - ym) * mix(0.86, 1.10, smoothstep(0.005, 0.12, ym)) * mix(1.0, 0.80, smoothstep(0.62, 0.97, ym)) * (1.0 + 0.30 * wb), vec3f(0.0));
   mapped = mapped * vec3f(1.0 - co * (0.08 * farW + 0.18 * wb), 1.0 + 0.015 * co * farW, 1.0);
+
+  // Density-domain grain: zero muddy shadow floor (ym -> 0 => 0) and zero clipped-white speckle (ym -> 1 => fades)
+  let gCommon = ign(in.pos.xy, F.time.w) + ign(in.pos.yx * 1.37 + vec2f(41.0, 7.0), F.time.w + 31.0) - 1.0;
+  let gR = ign(in.pos.xy + vec2f(17.0, 59.0), F.time.w + 11.0) - 0.5;
+  let gB = ign(in.pos.xy + vec2f(83.0, 23.0), F.time.w + 47.0) - 0.5;
+  let gVec = vec3f(gCommon * 0.84 + gR * 0.24, gCommon * 0.88, gCommon * 0.82 + gB * 0.28);
+  let densityW = sqrt(clamp(ym, 0.0, 1.0)) * (1.0 - 0.68 * ym) * (1.0 - 0.35 * skyM);
+  mapped = clamp(mapped * exp2(gVec * 0.052 * densityW), vec3f(0.0), vec3f(1.0));
+
+  if (helmetMask > 0.001) {
+    mapped = mix(mapped, toneMap(helmetRgb * 1.1), helmetMask);
+  }
   var o = oetf(mapped);
-  let lum = luma(o);
-  let n = ign(in.pos.xy, F.time.w) + ign(in.pos.yx * 1.37 + vec2f(41.0, 7.0), F.time.w + 31.0) - 1.0;
-  let gw = 0.32 + 1.0 * (1.0 - 0.55 * lum) * sqrt(lum + 0.02);
-  o = o + vec3f(n * 0.012 * gw);
   return vec4f(clamp(o, vec3f(0.0), vec3f(1.0)), 1.0);
 }

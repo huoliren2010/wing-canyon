@@ -498,6 +498,11 @@ fn fsTerrain(i: WOut) -> FO {
     rough = mix(rough, 0.34, wfFoam);
   }
 
+  // ---- Variance-preserving mip prefiltering & Cycles grazing normal guard (P0-2a)
+  let subPxSlopeVar = clamp(foot * foot * 0.095, 0.0, 0.16) * mix(0.60, 1.45, max(wet, wet0));
+  rough = wcWiderRough(rough, subPxSlopeVar);
+  Nm = wcAboveGeo(Nm, Ng, V);
+
   // ---- Lighting: 3-cascade PCSS world shadows + pilot cast + 14-capsule ground occlusion (wcUnder)
   let microSh = mix(1.0, smoothstep(-0.04, 0.22, dot(Nm, L)), rockW * 0.78);
   let sh = shadowWorld(P, Ng, i.lv.x) * wcPilotCast(P) * microSh * (1.0 - 0.78 * scrubShadow);
@@ -1157,8 +1162,10 @@ fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
   let xy = q.xy * 2.0 - 1.0;
   let U = M[0];
   let W = -M[1];
-  var N = normalize(U * xy.x + W * xy.y + normalize(cross(U, W) + vec3f(0.0, 0.0, 1e-5)) * sqrt(max(1.0 - dot(xy, xy), 0.04)));
-  if (dot(N, V) < 0.0) { N = -N; }
+  // P0-1 Fix (rallybench vegetation.md + Cycles truth): NEVER flip two-sided leaf normals toward V!
+  // Flipping N -> -N makes backlit pine silhouettes reflect 2.6x fake front-surface mirror glare.
+  let rawN = vec3f(xy, sqrt(max(1.0 - dot(xy, xy), 0.04)));
+  var N = normalize(U * rawN.x + W * rawN.y + normalize(cross(U, W) + vec3f(0.0, 0.0, 1e-5)) * rawN.z);
 
   // Close-up < 14m single-needle normal folding & per-needle tonal variation (low-sun leaf1)
   var own = 1.0;
@@ -1170,35 +1177,47 @@ fn fsTree(i: IOut, @builtin(front_facing) ff: bool) -> FO {
     }
   }
 
+  // Smooth front/back view-normal weight wSide = clamp(0.5 + 2.5 * dot(N, V), 0, 1)
+  let wSide = wcSat(0.5 + 2.5 * dot(N, V));
+  let faceN = normalize(mix(-N, N, wSide) + V * 0.08);
+
   // Spherical crown normal blend + crown self-shadowing (self_)
   let wh = smoothstep(55.0, 125.0, dist);
-  let crownN = normalize(normalize(i.N) + V * 0.45 * wh);
-  let S = normalize(N * 0.62 + crownN * 0.55);
-  let self_ = mix(1.0, 0.30 + 0.70 * smoothstep(-0.70, 0.40, dot(crownN, L)), wh);
+  let crownN = normalize(normalize(i.N) + V * 0.40 * wh);
+  let S = normalize(faceN * 0.64 + crownN * 0.52);
+  let self_ = mix(1.0, 0.28 + 0.72 * smoothstep(-0.68, 0.42, dot(crownN, L)), wh);
 
   let lf = smoothstep(0.84, 0.94, t.g / max(t.r, 1e-4));
   let alb = clamp(wcNordicNeedleColor(t.rgb, uv, seed, lf) * vec3f(0.68, 0.82, 0.62) * own, vec3f(0.010), vec3f(0.165));
-  // Lush golden low-sun backlit needle subsurface scattering (low-sun ref_02/ref_08 parity)
-  let tr = alb * vec3f(1.62, 1.58, 0.52) * (0.30 + 0.70 * lf);
+  // Cycles-calibrated golden-amber backlit needle subsurface transmittance (R:G:B = 1.55 : 1.00 : 0.41)
+  let tr = alb * vec3f(1.56, 1.46, 0.58) * (0.32 + 0.68 * lf);
   let hCrown = wcSat((P.z - i.sd.w) / max(8.5 * i.sd.y, 2.0));
   let ao = clamp(q.z * 1.28, 0.14, 1.0) * (0.38 + 0.62 * hCrown);
   let thin = smoothstep(0.22, 0.88, 1.0 - abs(dot(normalize(i.N), V)));
   let sh = shadowWorld(P, vec3f(0.0, 0.0, 1.0), i.light.w) * wcPilotCast(P);
-  let nl = dot(N, L);
+  let nlTrue = dot(N, L);
+  let nlFace = dot(faceN, L);
 
-  let skyFill = wcEnvIrrad(normalize(S + vec3f(0.0, 0.0, 0.45)));
-  let baseAmb = mix(skyFill, select(skyFill, i.light.rgb, wcLuma(i.light.rgb) > 0.005), 0.55);
+  // Two-sided hemisphere ambient: front receives sky+probe E(+S), back blends warm transmitted E(-S)
+  let skyFront = wcEnvIrrad(normalize(S + vec3f(0.0, 0.0, 0.45)));
+  let skyBack = wcEnvIrrad(normalize(-S + vec3f(0.0, 0.0, 0.22))) * vec3f(0.86, 0.92, 0.58);
+  let skyTwoSided = mix(skyBack, skyFront, 0.35 + 0.65 * wSide);
+  let baseAmb = mix(skyTwoSided, select(skyTwoSided, i.light.rgb, wcLuma(i.light.rgb) > 0.005), 0.55);
   let dk = max(wcDim(baseAmb), (1.0 - sh) * 0.6) * smoothstep(85.0, 20.0, dist);
-  let am = alb * mix(vec3f(1.0), vec3f(1.85, 1.72, 1.32), dk * 0.55) * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.42), dk * 0.7);
+  let am = alb * mix(vec3f(1.0), vec3f(1.82, 1.68, 1.30), dk * 0.55) * lift(baseAmb, P, S, sh) * mix(ao, max(ao, 0.42), dk * 0.7);
   let Es = E * sh * self_;
-  var c = (alb * wcSat(dot(S, L) * 0.85 + 0.15) * smoothstep(-0.35, 0.25, nl) * 1.38
-         + tr * wcSat(-nl * 0.82 + 0.28) * mix(0.65, 1.25, thin)
-         + tr * mix(0.32, 1.75, thin) * pow(wcSat(dot(-V, L)), 3.8)) * WC_INV_PI * Es * (0.20 + 0.80 * ao) + am;
+  var c = (alb * wcSat(dot(S, L) * 0.82 + 0.18) * smoothstep(-0.28, 0.30, nlFace) * 1.36
+         + tr * wcSat(-nlFace * 0.84 + 0.26) * mix(0.68, 1.28, thin)
+         + tr * mix(0.35, 1.82, thin) * pow(wcSat(dot(-V, L)), 3.6)) * WC_INV_PI * Es * (0.20 + 0.80 * ao) + am;
 
-  // Mip-attenuated waxy needle specular glints + sky grazing rim
+  // Variance-preserving mip-widened waxy needle specular ONLY on true front-facing hemisphere (wSide)
+  let mipNormLen = clamp(length(q.xy * 2.0 - 1.0), 0.0, 1.0);
+  let needleSlopeVar = clamp((1.0 - mipNormLen) * 0.22 + 0.038 * mip, 0.0, 0.28);
+  let needleRough = wcWiderRough(0.42, needleSlopeVar);
   let gl = wcSat(mip * 0.55);
-  c += (min(sunSpec(N, V, L, vec3f(0.04), mix(0.44, 0.62, gl)), vec3f(mix(0.095, 0.014, gl))) * Es
-     + baseAmb * (0.012 + 0.10 * pow(1.0 - abs(dot(N, V)), 4.0))) * ao * (0.25 + 0.75 * lf);
+  let frontSpecGate = wSide * smoothstep(-0.05, 0.22, nlTrue);
+  c += (min(sunSpec(N, V, L, vec3f(0.038), needleRough), vec3f(mix(0.085, 0.014, gl))) * Es * frontSpecGate
+     + baseAmb * (0.011 + 0.085 * pow(1.0 - abs(dot(faceN, V)), 4.0))) * ao * (0.25 + 0.75 * lf);
 
   let ambShare = wcSat(wcLuma(am) / max(wcLuma(c), 1e-5)) * 0.6;
   var fo: FO;

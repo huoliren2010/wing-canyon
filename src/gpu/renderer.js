@@ -2146,6 +2146,7 @@ export class WingRenderer {
       exposure: sim.exposure, exposureGain: sim.exposureGain, lighting: sim.lighting || null,
       sunVisible: clamp(num(sim.sunVisible, 1), 0, 1), rush: sim.rush || null, shutter: num(sim.shutterScale, 0.5),
       toneMapWhite: num(sim.toneMapWhite, 11.2), bloomMix: num(sim.bloomMix, 0.04), lensWetness: num(sim.lensWetness, 0),
+      camMode: num(sim.camMode, 0), exposureCut: num(sim.exposureCut, 0),
       gates: sim.gates || null,
     };
   }
@@ -2286,6 +2287,9 @@ export class WingRenderer {
     f.set([1, 1, num(fx?.seaGust, 0), BIRD_COUNT], O.reserved + 4);
     const lgt = s.lighting;
     f.set(lgt ? [num(lgt.dayMix, 0.88), num(lgt.giLift, 1.12), num(s.exposureGain, 1), 1] : [0.88, 1.12, 1, 1], O.reserved + 8);
+    const cutFlag = (s.exposureCut > 0.5 || !prev || (this.post?.consumeCutFlag?.() ?? 0) > 0) ? 1 : 0;
+    const isHelmet = Math.round(num(s.camMode, 0)) === 1 ? 1 : 0;
+    f.set([cutFlag, isHelmet, clamp(s.pilot.airspeed / 65, 0, 1.5), Math.atan2(right[2], up[2])], O.reserved + 12);
   }
 
   _updateSkin(inst, pose, t) {
